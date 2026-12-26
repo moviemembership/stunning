@@ -1,3 +1,707 @@
+{% extends "base.html" %}
+
+{% block topsection %}
+
+<div class="home-page">
+
+  <!-- HERO SLIDER -->
+  <div class="hero-wrap">
+    <div id="hero" class="hero">
+  
+      <!-- Slide 1: Netflix Poster -->
+      <div class="hero-slide active">
+        <a href="/netflix-private-profile" class="hero-image-slide">
+          <img src="https://raw.githubusercontent.com/moviemembership/stunning/refs/heads/main/test/netflix-private-profile-poster.png" alt="Netflix Private Profile RM15.90">
+        </a>
+      </div>
+  
+      <!-- Slide 2: Sign-In Code -->
+      <div class="hero-slide">
+        <section class="hero-split">
+          <div class="hero-left">
+            <div class="hero-video">
+              <iframe
+                src="https://drive.google.com/file/d/1oAgL0rm_lFVfNdBlyaXK0VpkaU2hu7wb/preview"
+                allow="autoplay"
+                allowfullscreen>
+              </iframe>
+            </div>
+          </div>
+  
+          <div class="hero-right">
+            <h1 class="hero-title">GET<br>SIGN IN<br>CODE NOW</h1>
+            <p class="hero-sub">BY YOURSELF IN OUR SYSTEM</p>
+            <a href="/sign-in-code-auto" class="hero-cta">GET NOW</a>
+          </div>
+        </section>
+      </div>
+  
+      <!-- Slide 3: Verification Code -->
+      <div class="hero-slide">
+        <section class="hero-split">
+          <div class="hero-left">
+            <div class="hero-video hero-empty">
+              <span>Video coming soon</span>
+            </div>
+          </div>
+  
+          <div class="hero-right">
+            <h1 class="hero-title">GET<br>VERIFICATION<br>CODE</h1>
+            <p class="hero-sub">FAST EMAIL VERIFICATION CODE</p>
+            <a href="/verification-code" class="hero-cta">GET CODE</a>
+          </div>
+        </section>
+      </div>
+  
+      <!-- Slide 4: Household Code -->
+      <div class="hero-slide">
+        <section class="hero-split">
+          <div class="hero-left">
+            <div class="hero-video">
+              <iframe
+                src="https://drive.google.com/file/d/1R4mDb7tLf1_4Za8ugYVEA7SMLVuh0Xa1/preview"
+                allow="autoplay"
+                allowfullscreen>
+              </iframe>
+            </div>
+          </div>
+  
+          <div class="hero-right">
+            <h1 class="hero-title">HOUSEHOLD<br>CODE</h1>
+            <p class="hero-sub">Temporary Access Code via email link</p>
+            <a href="/outlook-code" class="hero-cta">REDEEM CODE</a>
+          </div>
+        </section>
+      </div>
+  
+      <button class="hero-nav prev" aria-label="Previous slide">‹</button>
+      <button class="hero-nav next" aria-label="Next slide">›</button>
+  
+      <div class="hero-dots">
+        <button class="dot active" data-to="0"></button>
+        <button class="dot" data-to="1"></button>
+        <button class="dot" data-to="2"></button>
+        <button class="dot" data-to="3"></button>
+      </div>
+  
+    </div>
+  </div>
+  
+  <!-- PRODUCT CARD -->
+  <div class="home-product">
+
+    <div class="product-card">
+
+      <div class="product-top">
+        <div>
+          <div class="product-tag">
+            🔥 RM15.90 ONLY
+          </div>
+
+          <h2>
+            Netflix Private Profile
+          </h2>
+
+          <p>
+            Private Profile • Edit Profile • Set PIN • No Screen Limit
+          </p>
+        </div>
+
+        <div class="product-icon">
+          <img src="/test/private-profil-ad9fbddf61dc.webp" alt="OTP Code">
+        </div>
+      </div>
+
+      <a href="/netflix-private-profile" class="product-btn">
+        Buy Now
+      </a>
+
+    </div>
+
+  </div>
+
+  <!---Get Code Tab --->
+  <div class="home-product">
+
+  <div class="product-card code-product-card">
+
+    <div class="product-top">
+      <div>
+        <div class="product-tag">
+          🔑 SELF SERVICE
+        </div>
+
+        <h2>I Want to Get a Code</h2>
+
+        <p>
+          Get your Sign-In Code, Verification Code or Household Code.
+        </p>
+      </div>
+
+      <div class="product-icon code-icon">
+        <img src="/test/otp-code-bcf6446c88f0.webp" alt="OTP Code">
+      </div>
+    </div>
+
+    <a href="/get-code" class="product-btn">
+      Get Code
+    </a>
+
+  </div>
+
+</div>
+
+  <!-- QUICK SCROLL LINKS -->
+  <div class="quick-section">
+
+    <h2 class="quick-title">
+      Quick Access
+    </h2>
+
+    <div class="quick-links">
+
+      <a href="/profile-compare" class="quick-item">
+        <div>
+          <div class="quick-icon">📊</div>
+          <span>Profile Comparison</span>
+        </div>
+        <div>›</div>
+      </a>
+
+      <a href="/sign-in-code-auto" class="quick-item">
+        <div class="quick-icon">🔑</div>
+        <span>Sign-In Code</span>
+        <div>›</div>
+      </a>
+
+      <a href="/verification-code" class="quick-item">
+        <div class="quick-icon">📨</div>
+        <span>Verification Code</span>
+        <div>›</div>
+      </a>
+
+      <a href="/outlook-code" class="quick-item">
+        <div class="quick-icon">🏠</div>
+        <span>Household Code</span>
+        <div>›</div>
+      </a>
+
+      <a href="/superlink" class="quick-item">
+        <div class="quick-icon">✈️</div>
+        <span>Join Telegram</span>
+        <div>›</div>
+      </a>
+
+    </div>
+
+  </div>
+
+</div>
+
+<style>
+.hero-image-slide{
+  display:block;
+  width:100%;
+  height:100%;
+}
+
+.hero-image-slide img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
+}
+
+.hero-empty{
+  display:grid;
+  place-items:center;
+  color:#94a3b8;
+  font-weight:900;
+  font-size:22px;
+}
+
+.scroll-container {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+}
+
+*{
+  box-sizing:border-box;
+}
+
+html,
+body{
+  max-width:100%;
+  overflow-x:hidden;
+}
+
+.home-page{
+  width:100%;
+  max-width:1100px;
+  margin:0 auto;
+  padding:0 14px 30px;
+  overflow-x:hidden;
+}
+
+/* HERO */
+.hero-wrap{
+  display:flex;
+  justify-content:center;
+  margin:14px 0 18px;
+  width:100%;
+  overflow:hidden;
+}
+
+.hero{
+  position:relative;
+  width:100%;
+  max-width:100%;
+  aspect-ratio:16 / 6.2;
+  background:#0d1221;
+  border-radius:14px;
+  overflow:hidden;
+  outline:1px solid #1f2b4a;
+}
+
+.hero-slide{
+  position:absolute;
+  inset:0;
+  opacity:0;
+  pointer-events:none;
+  transition:opacity .4s ease;
+}
+
+.hero-slide.active{
+  opacity:1;
+  pointer-events:auto;
+  z-index:1;
+}
+
+.hero-split{
+  display:grid;
+  grid-template-columns:1.45fr 1fr;
+  gap:36px;
+  align-items:center;
+  height:100%;
+  padding:24px 40px;
+}
+
+.hero-left,
+.hero-right{
+  min-width:0;
+}
+
+.hero-video{
+  position:relative;
+  width:100%;
+  max-width:100%;
+  aspect-ratio:16 / 9;
+  border-radius:14px;
+  overflow:hidden;
+  outline:1px solid #1f2b4a;
+  background:#111827;
+}
+
+.hero-video iframe{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  border:0;
+}
+
+.hero-right{
+  color:#e5e7eb;
+}
+
+.hero-title{
+  font-size:clamp(34px,5vw,68px);
+  line-height:.95;
+  margin:0 0 10px;
+  font-weight:900;
+  letter-spacing:.02em;
+}
+
+.hero-sub{
+  margin:0 0 18px;
+  color:#9aa6bb;
+  font-weight:800;
+  letter-spacing:.06em;
+}
+
+.hero-cta{
+  display:inline-block;
+  padding:12px 22px;
+  border-radius:12px;
+  background:#fff;
+  color:#0f172a;
+  font-weight:900;
+  text-decoration:none;
+}
+
+.hero-nav{
+  position:absolute;
+  top:50%;
+  transform:translateY(-50%);
+  width:38px;
+  height:38px;
+  border-radius:50%;
+  border:none;
+  cursor:pointer;
+  background:rgba(15,23,42,.75);
+  color:white;
+  font-size:24px;
+  font-weight:900;
+  display:grid;
+  place-items:center;
+  z-index:3;
+}
+
+.hero-nav.prev{
+  left:12px;
+}
+
+.hero-nav.next{
+  right:12px;
+}
+
+.hero-dots{
+  position:absolute;
+  bottom:10px;
+  left:50%;
+  transform:translateX(-50%);
+  display:flex;
+  gap:8px;
+  z-index:3;
+}
+
+.hero-dots .dot{
+  width:10px;
+  height:10px;
+  border-radius:50%;
+  border:none;
+  cursor:pointer;
+  background:#64748b;
+  opacity:.7;
+}
+
+.hero-dots .dot.active{
+  background:#22d3ee;
+  opacity:1;
+}
+
+/* PRODUCT */
+.home-product{
+  width:100%;
+  margin:20px 0;
+}
+
+.product-card{
+  width:100%;
+  max-width:100%;
+  background:linear-gradient(135deg,#0e162e,#111827);
+  border:1px solid #22d3ee;
+  border-radius:20px;
+  padding:22px;
+  box-shadow:0 0 28px rgba(34,211,238,.13);
+  overflow:hidden;
+}
+
+.product-top{
+  display:flex;
+  justify-content:space-between;
+  gap:18px;
+  align-items:center;
+}
+
+.product-top > div:first-child{
+  min-width:0;
+}
+
+.product-tag{
+  display:inline-block;
+  background:#22d3ee;
+  color:#001017;
+  font-weight:900;
+  padding:8px 14px;
+  border-radius:999px;
+  margin-bottom:12px;
+}
+
+.product-card h2{
+  margin:0;
+  color:white;
+  font-size:30px;
+  word-break:break-word;
+}
+
+.product-card p{
+  color:#cbd5e1;
+  margin:10px 0 18px;
+  line-height:1.5;
+}
+
+.product-icon{
+  width:80px;
+  height:80px;
+  border-radius:18px;
+  background:#ef4444;
+  color:white;
+  display:grid;
+  place-items:center;
+  font-size:48px;
+  font-weight:900;
+  flex-shrink:0;
+  box-shadow:0 0 20px rgba(239,68,68,.35);
+}
+
+.product-icon img{
+    width:78%;
+    height:78%;
+    object-fit:contain;
+}
+
+.product-btn{
+  display:block;
+  width:100%;
+  text-align:center;
+  background:#EE4D2D;
+  color:white;
+  text-decoration:none;
+  padding:15px;
+  border-radius:14px;
+  font-weight:900;
+  font-size:18px;
+}
+
+/* QUICK ACCESS */
+.quick-section{
+  width:100%;
+  margin-top:22px;
+  overflow:hidden;
+}
+
+.quick-title{
+  color:white;
+  font-size:22px;
+  margin:0 0 12px;
+}
+
+.quick-links{
+  display:flex;
+  gap:14px;
+  overflow-x:auto;
+  padding-bottom:10px;
+  scroll-snap-type:x mandatory;
+  max-width:100%;
+}
+
+.quick-links::-webkit-scrollbar{
+  display:none;
+}
+
+.quick-item{
+  min-width:135px;
+  background:#0e162e;
+  border:1px solid #1f2b4a;
+  border-radius:16px;
+  padding:18px 14px;
+  text-decoration:none;
+  color:white;
+  text-align:center;
+  flex-shrink:0;
+  scroll-snap-align:start;
+  transition:.2s;
+}
+
+.quick-item:hover{
+  transform:translateY(-3px);
+  border-color:#22d3ee;
+  box-shadow:0 0 18px rgba(34,211,238,.16);
+}
+
+.quick-icon{
+  font-size:30px;
+  margin-bottom:8px;
+}
+
+.quick-item span{
+  display:block;
+  font-size:14px;
+  font-weight:800;
+  line-height:1.2;
+}
+
+/* MOBILE */
+@media(max-width:768px){
+
+  .home-page{
+    width:100%;
+    max-width:100%;
+    padding:0 10px 24px;
+    overflow-x:hidden;
+  }
+
+  .hero-wrap{
+    margin:8px 0 14px;
+  }
+
+  .hero{
+    touch-action: pan-y;
+    width:100%;
+    max-width:100%;
+    aspect-ratio:auto;
+    height:250px;
+    border-radius:12px;
+  }
+
+  .hero-slide{
+    position:absolute;
+  }
+
+  .hero-split{
+    height:100%;
+    grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);
+    gap:12px;
+    padding:14px 16px;
+  }
+
+  .hero-video{
+    border-radius:10px;
+  }
+
+  .hero-video iframe{
+    clip-path:inset(18px 0 0 0);
+  }
+
+  .hero-title{
+    font-size:22px;
+    line-height:1.1;
+    margin-bottom:8px;
+  }
+
+  .hero-sub{
+    font-size:10px;
+    line-height:1.4;
+    margin-bottom:10px;
+  }
+
+  .hero-cta{
+    font-size:12px;
+    padding:9px 14px;
+    border-radius:10px;
+  }
+
+  .hero-nav{
+    width:28px;
+    height:28px;
+    font-size:20px;
+    background:transparent;
+  }
+
+  .hero-nav.prev{
+    left:4px;
+  }
+
+  .hero-nav.next{
+    right:4px;
+  }
+
+  .hero-dots{
+    bottom:8px;
+  }
+
+  .product-card{
+    padding:18px;
+  }
+
+  .product-top{
+    align-items:flex-start;
+  }
+
+  .product-card h2{
+    font-size:24px;
+  }
+
+  .product-card p{
+    font-size:14px;
+  }
+
+  .product-icon{
+    width:56px;
+    height:56px;
+    font-size:34px;
+    border-radius:14px;
+  }
+
+  .product-btn{
+    font-size:16px;
+    padding:14px;
+  }
+
+  .quick-links{
+    display:grid;
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+    gap:10px;
+    overflow:hidden;
+    width:100%;
+    max-width:100%;
+    padding-bottom:0;
+    scroll-snap-type:none;
+  }
+  .code-icon{
+  background:#22d3ee;
+  color:#001017;
+  font-size:38px;
+}
+
+  .quick-item{
+    min-width:0;
+    width:100%;
+    max-width:100%;
+    padding:14px 8px;
+    text-align:center;
+    border-radius:12px;
+    flex-shrink:1;
+  }
+
+  .quick-icon{
+    font-size:22px;
+    margin-bottom:6px;
+  }
+
+  .quick-item span{
+    font-size:12px;
+    font-weight:700;
+    line-height:1.2;
+    word-break:break-word;
+  }
+}
+</style>
+
+<script>
+(function(){
+  const hero = document.getElementById("hero");
+  if(!hero) return;
+
+  const slides = [...hero.querySelectorAll(".hero-slide")];
+  const dots = [...hero.querySelectorAll(".dot")];
+  const prev = hero.querySelector(".hero-nav.prev");
+  const next = hero.querySelector(".hero-nav.next");
+
+  let i = 0;
+  let timer = null;
+  const AUTOPLAY_MS = 4500;
+
+  function go(n){
+    slides[i].classList.remove("active");
+    dots[i].classList.remove("active");
+
+    i = (n + slides.length) % slides.length;
+
+    slides[i].classList.add("active");
+    dots[i].classList.add("active");
   }
 
   function nextSlide(){
