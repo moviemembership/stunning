@@ -329,6 +329,23 @@ def get_mantapnet_verification_code(entered_email):
 # ---------------- SIGN IN CODE BROWSERS ----------------#
 
 # ---------------- HOME ----------------
+@app.after_request
+def optimize_public_pages(response):
+    # Only compress public, read-only HTML. Leave private results and ranges alone.
+    if (request.endpoint in {"index", "get_code", "instructions", "signin_guide", "verification_guide", "use_password_picture"}
+            and request.method in {"GET", "HEAD"} and response.status_code == 200
+            and response.mimetype == "text/html" and not response.is_streamed
+            and "Content-Encoding" not in response.headers):
+        response.vary.add("Accept-Encoding")
+        if request.accept_encodings["gzip"] > 0:
+            import gzip
+            body = response.get_data()
+            if len(body) > 1024:
+                response.set_data(gzip.compress(body, compresslevel=5, mtime=0))
+                response.headers["Content-Encoding"] = "gzip"
+    return response
+
+
 @app.route("/")
 def index():
     return render_template("home.html")
@@ -2428,7 +2445,11 @@ def debug_image(name):
 
 @app.route('/test/<path:filename>')
 def static_files(filename):
-    return send_from_directory('test', filename)
+    response = send_from_directory('test', filename, max_age=86400)
+    if re.fullmatch(r'[\w-]+-[a-f0-9]{12}\.(webp|png)', filename):
+        response.cache_control.max_age = 31536000
+        response.cache_control.immutable = True
+    return response
 
 @app.route("/instructions")
 def instructions():
@@ -2719,8 +2740,7 @@ def get_code():
 @app.route("/video/<path:filename>")
 def video_files(filename):
     return send_from_directory(
-        "video",
-        filename
+        "video", filename, max_age=86400
     )
 
 
