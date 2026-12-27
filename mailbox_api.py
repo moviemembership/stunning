@@ -1,0 +1,106 @@
+"""Optional mailbox API routing. Credentials are read only from a secret file."""
+import os
+import re
+import hmac
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
+import requests
+from bs4 import BeautifulSoup
+
+def _entry(address):
+    path = os.getenv("MAILBOX_API_ACCOUNTS_FILE", "/etc/secrets/mailbox_api_accounts.txt")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return None
+    matches = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        identity, sep, url = line.partition(",")
+        email, divider, password = identity.partition("----")
+        if email.strip().lower() == address.strip().lower():
+            if not sep or not divider or not password or not url.strip():
+                raise ValueError("Invalid account configuration")
+            matches.append((password, url.strip()))
+    if len(matches) > 1:
+        raise ValueError("Duplicate account configuration")
+    return matches[0] if matches else None
+
+def _url(raw, address):
+    p = urlsplit(raw)
+    if p.scheme != "https" or p.netloc != "www.ruoanzhu.com" or p.path != "/tools/emailApi2/getContent":
+        raise ValueError("Unsupported API URL")
+    pairs = parse_qsl(p.query, keep_blank_values=True)
+    values = dict(pairs)
+    if values.get("email", "").lower() != address.strip().lower() or not values.get("pwd"):
+        raise ValueError("API account mismatch")
+    # Keep the configured route and mailbox options. Request structured messages.
+    values.update(htmlOut="0", num="20")
+    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(values), ""))
+
+def _date(message):
+    raw = message.get("head", {}).get("mailDate", "")
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+    except (ValueError, TypeError):
+        return parsedate_to_datetime(raw).replace(tzinfo=None)
+
+def extract(payload, kind):
+    if not isinstance(payload, dict) or payload.get("status") is not True:
+        return None, "Mailbox provider could not retrieve messages. Please try again later."
+    messages = payload.get("datas")
+    if not isinstance(messages, list):
+        return None, "Unexpected mailbox response."
+    pattern = r"\bsign[\s-]*in\s+code\b" if kind == "signin" else r"\bverification\s+code\b"
+    matched = [m for m in messages if isinstance(m, dict) and
+               re.search(pattern, str(m.get("title", "")), re.I)]
+    if not matched:
+        return None, "No matching email found. Request a new code and try again."
+    try:
+        latest = max(matched, key=_date)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None, "Could not determine the newest email."
+    soup = BeautifulSoup(str(latest.get("body", "")), "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    text = soup.get_text(" ", strip=True)
+    # Prefer a number explicitly labeled as a code. Avoid dates and unrelated numbers.
+    candidates = re.findall(r"\bcode\b\s*(?:is\s*)?[:：-]?\s*(\d{4,8})\b", text, re.I)
+    if not candidates:
+        candidates = re.findall(r"(?<!\w)\d{4,8}(?!\w)", text)
+    candidates = set(candidates)
+    if len(candidates) != 1:
+        return None, "Could not identify a unique code in the newest matching email."
+    return candidates.pop(), None
+
+def retrieve(address, password, kind, fallback):
+    try:
+        entry = _entry(address)
+    except (OSError, ValueError):
+        return None, "Mailbox account configuration is unavailable."
+    if entry is None:
+        return fallback(address, password)
+    expected, raw_url = entry
+    if not hmac.compare_digest(expected.encode(), password.encode()):
+        return None, "Incorrect email or password."
+    try:
+        url = _url(raw_url, address)
+        # No redirects or automatic retries that could leak credentials or amplify traffic.
+        with requests.get(url, timeout=(5, 30), allow_redirects=False, stream=True) as response:
+            if response.status_code != 200:
+                return None, "Mailbox provider is unavailable. Please try again later."
+            data = bytearray()
+            for chunk in response.iter_content(65536):
+                data.extend(chunk)
+                if len(data) > 4 * 1024 * 1024:
+                    return None, "Mailbox response is too large."
+            import json
+            payload = json.loads(data)
+        return extract(payload, kind)
+    except (requests.RequestException, ValueError, TypeError):
+        # Never expose exception strings containing credential-bearing URLs.
+        return None, "Mailbox request failed or timed out. Please try again later."
