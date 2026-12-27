@@ -2,6 +2,7 @@
 import os
 import re
 import hmac
+import time
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
@@ -89,18 +90,31 @@ def retrieve(address, password, kind, fallback):
         return None, "Incorrect email or password."
     try:
         url = _url(raw_url, address)
-        # No redirects or automatic retries that could leak credentials or amplify traffic.
+    except ValueError:
+        return None, "Mailbox account configuration is unavailable."
+    for attempt in range(2):
+        result, retryable = _fetch_once(url, kind)
+        if not retryable or attempt == 1:
+            return result
+        time.sleep(2)
+
+def _fetch_once(url, kind):
+    try:
+        # One bounded retry is managed by retrieve. Never follow redirects.
         with requests.get(url, timeout=(5, 30), allow_redirects=False, stream=True) as response:
             if response.status_code != 200:
-                return None, "Mailbox provider is unavailable. Please try again later."
+                return (None, "Mailbox provider is unavailable. Please try again later."), response.status_code in {502, 503, 504}
             data = bytearray()
             for chunk in response.iter_content(65536):
                 data.extend(chunk)
                 if len(data) > 4 * 1024 * 1024:
-                    return None, "Mailbox response is too large."
+                    return (None, "Mailbox response is too large."), False
             import json
             payload = json.loads(data)
-        return extract(payload, kind)
+        result = extract(payload, kind)
+        return result, isinstance(payload, dict) and payload.get("status") is False
+    except requests.Timeout:
+        return (None, "Mailbox request timed out. Please try again later."), True
     except (requests.RequestException, ValueError, TypeError):
         # Never expose exception strings containing credential-bearing URLs.
-        return None, "Mailbox request failed or timed out. Please try again later."
+        return (None, "Mailbox request failed or timed out. Please try again later."), False
