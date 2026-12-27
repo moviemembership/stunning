@@ -2395,7 +2395,7 @@ def sign_in_code_auto():
         if not entered_email or not entered_password:
             error = "Please enter both email and password."
         else:
-            code, error = get_auto_sign_in_code(entered_email, entered_password)
+            code, error = get_signin_with_mailbox_api(entered_email, entered_password)
 
     return render_template(
         "sign_in_auto.html",
@@ -2420,7 +2420,7 @@ def verification_code():
             error = "Please enter both email and password."
         else:
             try:
-                code, error = get_verification_code(
+                code, error = get_verification_with_mailbox_api(
                     entered_email,
                     entered_password
                 )
@@ -2623,7 +2623,7 @@ def get_code():
                     # Outlook/Hotmail/other accounts:
                     # use your existing Playwright/CDK method.
                     try:
-                        code, error = get_auto_sign_in_code(
+                        code, error = get_signin_with_mailbox_api(
                             email_value,
                             password_value
                         )
@@ -2664,7 +2664,7 @@ def get_code():
 
                 else:
                     try:
-                        code, error = get_verification_code(
+                        code, error = get_verification_with_mailbox_api(
                             email_value,
                             password_value
                         )
@@ -2762,5 +2762,14 @@ def use_password_picture():
     return render_template("use_password.html")
 
 # ---------------- MAIN ----------------
+
+from mailbox_api import retrieve as retrieve_mailbox_api
+
+def get_signin_with_mailbox_api(address, password):
+    return retrieve_mailbox_api(address, password, "signin", get_auto_sign_in_code)
+
+def get_verification_with_mailbox_api(address, password):
+    return retrieve_mailbox_api(address, password, "verification", get_verification_code)
+
 if __name__ == "__main__":
     app.run(debug=True)
