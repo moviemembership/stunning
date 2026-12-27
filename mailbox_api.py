@@ -3,7 +3,7 @@ import os
 import re
 import hmac
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
 import requests
@@ -46,11 +46,17 @@ def _url(raw, address):
 def _date(message):
     raw = message.get("head", {}).get("mailDate", "")
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+        value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except (ValueError, TypeError):
-        return parsedate_to_datetime(raw).replace(tzinfo=None)
+        value = parsedate_to_datetime(raw)
+    if value.tzinfo is None:
+        # Provider samples omit the zone. Default to UTC+8, configurable on Render.
+        offset = float(os.getenv("MAILBOX_API_UTC_OFFSET_HOURS", "8"))
+        value = value.replace(tzinfo=timezone(timedelta(hours=offset)))
+    return value.astimezone(timezone.utc)
 
-def extract(payload, kind):
+
+def extract(payload, kind, now=None):
     if not isinstance(payload, dict) or payload.get("status") is not True:
         return None, "Mailbox provider could not retrieve messages. Please try again later."
     messages = payload.get("datas")
@@ -63,6 +69,11 @@ def extract(payload, kind):
         return None, "No matching email found. Request a new code and try again."
     try:
         latest = max(matched, key=_date)
+        age = (now or datetime.now(timezone.utc)) - _date(latest)
+        if age > timedelta(minutes=15):
+            return None, "Code expired. Please send a new one."
+        if age < -timedelta(minutes=1):
+            return None, "Email timestamp is in the future. Please check the mailbox timezone."
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None, "Could not determine the newest email."
     soup = BeautifulSoup(str(latest.get("body", "")), "html.parser")
