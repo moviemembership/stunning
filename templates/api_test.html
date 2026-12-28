@@ -3,7 +3,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0c1020;color:#edf1fa;font:16px system-ui,sans-serif}main{max-width:720px;margin:48px auto;padding:24px}section{background:#10182e;border:1px solid #293553;border-radius:18px;padding:28px}h1{color:#ff512e;margin-top:0}p{line-height:1.6;color:#b5c1d8}label{display:block;font-weight:650;margin:20px 0 8px}input,select,button{width:100%;padding:13px;border-radius:10px;border:1px solid #30405e;background:#101827;color:#fff;font:inherit}button{background:#f54b28;border:0;margin-top:26px;font-weight:750;cursor:pointer}.notice{padding:14px;border:1px solid #735329;border-radius:10px}.error{color:#ffb3a5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#080e1b;padding:18px;border-radius:12px;font-size:13px}small{color:#b5c1d8}button:disabled{opacity:.5}
 </style></head><body><main><section>
-<small>MANTAPNET · TESTING</small><h1>API account lookup</h1>
+<small>MANTAPNET Â· TESTING</small><h1>API account lookup</h1>
 <p>Test one account through the 4knaifei API. This page does not change the customer code-retrieval flow.</p>
 {% if not configured %}<p class="notice">Setup required. Configure FOURK_APP_KEY, FOURK_APP_SECRET and API_TEST_ACCESS_KEY on the server.</p>{% endif %}
 <form method="post" autocomplete="off">
@@ -11,11 +11,11 @@
 <label for="email">Account email</label><input id="email" name="email" type="email" required maxlength="254">
 <label for="password">Account password / CDK password</label><input id="password" name="password" type="password" required autocomplete="off">
 <label for="platform">Platform</label><select id="platform" name="platform"><option value="netflix">Netflix</option><option value="disney">Disney</option></select>
-<label for="kind">Lookup</label><select id="kind" name="api_type"><option value="1">Sign-in / verification codes</option><option value="2">Temporary household link</option></select>
+<label for="kind">Lookup</label><select id="kind" name="api_type"><option value="signin" {% if kind == 'signin' %}selected{% endif %}>Sign-in code - 4 digits</option><option value="verification" {% if kind == 'verification' %}selected{% endif %}>Verification code - 6 digits</option><option value="2" {% if kind == '2' %}selected{% endif %}>Temporary household link</option></select>
 <button type="submit" {% if not configured %}disabled{% endif %}>Run API test</button>
 <p><small>A request can take up to about a minute. Submit once and wait for the result.</small></p>
 </form>
 {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
-{% if elapsed is not none %}<p>Request time · {{ elapsed }} seconds</p>{% endif %}
-{% if result %}<h2>Provider response</h2><p>Code 0 indicates success. Item status 1 means data was found, 0 means no data, and -1 means missing mail or an invalid CDK. Links below are displayed only.</p><pre>{{ result }}</pre>{% endif %}
+{% if elapsed is not none %}<p>Request time Â· {{ elapsed }} seconds</p>{% endif %}
+{% if result %}<h2>{% if kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Provider response{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
 </section></main></body></html>
