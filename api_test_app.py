@@ -35,17 +35,43 @@ def query_provider(payload):
                 raise ValueError("Provider response exceeded the size limit.")
         return json.loads(data)
 
+def field(mapping, name):
+    """Accept capitalization differences, but reject conflicting duplicate fields."""
+    if not isinstance(mapping, dict):
+        return None
+    values = [v for k, v in mapping.items() if str(k).casefold() == name.casefold()]
+    if len(values) > 1 and any(v != values[0] for v in values[1:]):
+        raise ValueError("Conflicting response fields")
+    return values[0] if values else None
+
+def numeric_status(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value.strip()):
+        return int(value.strip())
+    return None
+
 def select_codes(data, kind):
     size = 4 if kind == "signin" else 6
-    if not isinstance(data, dict) or str(data.get("Code")) != "0":
-        return None, "Provider could not retrieve codes."
-    rows = data.get("Result", {}).get("list", [])
+    if not isinstance(data, dict):
+        return None, "Unexpected API response. Expected a JSON object."
+    status = numeric_status(field(data, "code"))
+    if status is None:
+        return None, "Unexpected API response. Missing or invalid code status field."
+    if status != 0:
+        return None, "Provider returned error code %s." % status
+    envelope = field(data, "result")
+    rows = field(envelope, "list")
+    if not isinstance(rows, list):
+        return None, "API reported success, but result.list is missing or is not a list."
     selected = []
     for row in rows:
-        if not isinstance(row, dict) or str(row.get("Status", row.get("status"))) != "1":
+        if not isinstance(row, dict) or numeric_status(field(row, "status")) != 1:
             continue
-        value = row.get("result")
-        if not isinstance(value, (str, int)):
+        value = field(row, "result")
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
             continue
         text = str(value).strip()
         if re.fullmatch(r"[0-9]{%d}" % size, text):
@@ -53,8 +79,8 @@ def select_codes(data, kind):
         else:
             codes = set(re.findall(r"code\s*(?:is\s*)?[:：-]?\s*([0-9]{%d})(?![0-9])" % size, text, re.I))
         if len(codes) == 1:
-            selected.append({"code": codes.pop(), "email_time": row.get("email_time")})
-    return (selected, None) if selected else (None, "No matching %s-digit code found. Please send a new code." % size)
+            selected.append({"code": codes.pop(), "email_time": field(row, "email_time")})
+    return (selected, None) if selected else (None, "API query succeeded, but no matching %s-digit code was returned." % size)
 
 @app.after_request
 def private_response(response):
