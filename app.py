@@ -20,6 +20,8 @@ import os, imaplib, email, json
 from flask import abort
 import socket
 from urllib.parse import quote
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+from api_test_app import app as api_testing_app
 socket.setdefaulttimeout(12)  # global timeout for IMAP socket
 
 EMAIL_PEEK_TOKEN = os.environ.get("EMAIL_PEEK_TOKEN")
@@ -55,6 +57,12 @@ ADMIN_PASS = os.environ.get("ADMIN_PASS")
 # ---------------- FLASK APP ----------------
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "devkey")  # required for session
+
+# ---------------- API Testing ----------------
+app.wsgi_app = DispatcherMiddleware(
+    app.wsgi_app,
+    {"/api-test": api_testing_app},
+)
 
 # ---------------- HELPERS ----------------
 def imap_connect():
