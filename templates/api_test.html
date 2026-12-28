@@ -17,5 +17,5 @@
 </form>
 {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
 {% if elapsed is not none %}<p>Request time &middot; {{ elapsed }} seconds</p>{% endif %}
-{% if result %}<h2>{% if kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Provider response{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
+{% if result %}<h2>{% if error %}Response structure{% elif kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Provider response{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
 </section></main></body></html>
