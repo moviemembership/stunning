@@ -87,14 +87,25 @@ def select_codes(data, kind):
         return None, "Provider returned error code %s." % status
     envelope = field(data, "result")
     rows = field(envelope, "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
     if not isinstance(rows, list):
-        return None, "API reported success, but result.list is missing or is not a list."
+        return None, "API reported success, but result.list has an unsupported format."
+    if not rows:
+        return None, "API query succeeded, but no account entries were returned."
     selected = []
+    statuses = []
+    unsupported_result = False
     for row in rows:
-        if not isinstance(row, dict) or numeric_status(field(row, "status")) != 1:
+        if not isinstance(row, dict):
+            continue
+        status = numeric_status(field(row, "status"))
+        statuses.append(status)
+        if status != 1:
             continue
         value = field(row, "result")
         if isinstance(value, bool) or not isinstance(value, (str, int)):
+            unsupported_result = True
             continue
         text = str(value).strip()
         if re.fullmatch(r"[0-9]{%d}" % size, text):
@@ -103,7 +114,17 @@ def select_codes(data, kind):
             codes = set(re.findall(r"code\s*(?:is\s*)?[:：-]?\s*([0-9]{%d})(?![0-9])" % size, text, re.I))
         if len(codes) == 1:
             selected.append({"code": codes.pop(), "email_time": field(row, "email_time")})
-    return (selected, None) if selected else (None, "API query succeeded, but no matching %s-digit code was returned." % size)
+    if selected:
+        return selected, None
+    if -1 in statuses:
+        return None, "Provider account status -1: email does not exist or the CDK is incorrect."
+    if 0 in statuses and 1 not in statuses:
+        return None, "Provider account status 0: no data available. Send a new code and try again."
+    if unsupported_result:
+        return None, "Provider account status 1, but the code result field is missing or unsupported."
+    if 1 not in statuses:
+        return None, "Provider returned an unknown account status."
+    return None, "API query succeeded, but no matching %s-digit code was returned." % size
 
 @app.after_request
 def private_response(response):
