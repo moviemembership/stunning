@@ -20,8 +20,17 @@ import os, imaplib, email, json
 from flask import abort
 import socket
 from urllib.parse import quote
-from werkzeug.middleware.dispatcher import DispatcherMiddleware
-from api_test_app import app as api_testing_app
+# Standard-library helpers for the integrated provider and temporary code cache.
+import base64
+import hmac
+import sqlite3
+import string
+import tempfile
+from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from urllib.parse import urlsplit, urljoin
+from mailbox_api import retrieve as retrieve_mailbox_api, _entry as mailbox_api_entry
 socket.setdefaulttimeout(12)  # global timeout for IMAP socket
 
 EMAIL_PEEK_TOKEN = os.environ.get("EMAIL_PEEK_TOKEN")
@@ -58,11 +67,620 @@ ADMIN_PASS = os.environ.get("ADMIN_PASS")
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "devkey")  # required for session
 
-# ---------------- API Testing ----------------
-app.wsgi_app = DispatcherMiddleware(
-    app.wsgi_app,
-    {"/api-test": api_testing_app},
+# ---------------- TEMPORARY API CODE CACHE ----------------
+_api_cache_lock = threading.Lock()
+_api_cache_started_pid = None
+
+def api_cache_path():
+    return os.getenv("API_CODE_CACHE_DB", os.path.join(tempfile.gettempdir(), "mantapnet-api-codes.sqlite3"))
+
+@contextmanager
+def api_cache_connect():
+    db = sqlite3.connect(api_cache_path(), timeout=5)
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("CREATE TABLE IF NOT EXISTS codes (account TEXT, kind TEXT, code TEXT, sent REAL, expires REAL, PRIMARY KEY(account,kind))")
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+def api_cache_message_time(raw):
+    if isinstance(raw, (float, int)) or (isinstance(raw,str) and raw.isdigit()):
+        value = float(raw)
+        return value / 1000 if value > 100000000000 else value
+    if not isinstance(raw,str) or not raw.strip():
+        raise ValueError("Missing email timestamp")
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z","+00:00"))
+    except ValueError:
+        dt = parsedate_to_datetime(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=float(os.getenv("FOURK_EMAIL_UTC_OFFSET_HOURS","8")))))
+    return dt.timestamp()
+
+def api_cache_purge(now=None):
+    with api_cache_connect() as db:
+        db.execute("DELETE FROM codes WHERE expires <= ?", (time.time() if now is None else now,))
+
+def _api_cache_cleaner():
+    while True:
+        time.sleep(1)
+        try:
+            api_cache_purge()
+        except (sqlite3.Error, OSError):
+            pass
+
+def api_cache_start_cleanup():
+    global _api_cache_started_pid
+    with _api_cache_lock:
+        if _api_cache_started_pid != os.getpid():
+            threading.Thread(target=_api_cache_cleaner, daemon=True, name="code-cache-cleanup").start()
+            _api_cache_started_pid = os.getpid()
+
+def api_cache_save(account, kind, code, sent, now=None):
+    now = time.time() if now is None else now
+    if sent > now + 60 or sent + 900 <= now:
+        return False
+    # Never extend expiry when the same email is fetched again.
+    with api_cache_connect() as db:
+        db.execute("DELETE FROM codes WHERE expires <= ?", (now,))
+        db.execute("""INSERT INTO codes VALUES (?,?,?,?,?)
+            ON CONFLICT(account,kind) DO UPDATE SET code=excluded.code,
+            sent=excluded.sent, expires=excluded.expires WHERE excluded.sent > codes.sent""",
+            (account,kind,code,sent,sent+900))
+    return True
+
+def api_cache_get(account, kind, now=None):
+    now = time.time() if now is None else now
+    with api_cache_connect() as db:
+        db.execute("DELETE FROM codes WHERE expires <= ?", (now,))
+        row = db.execute("SELECT code,sent,expires FROM codes WHERE account=? AND kind=? AND expires>?",(account,kind,now)).fetchone()
+    return dict(code=row[0],email_time=datetime.fromtimestamp(row[1],timezone.utc).isoformat(),
+                expires_at=datetime.fromtimestamp(row[2],timezone.utc).isoformat(),source="database") if row else None
+
+# ---------------- HOUSEHOLD API LINK RESOLVER ----------------
+HOUSEHOLD_NO_CODE = "No code received. Please make sure you have already sent the email."
+HOUSEHOLD_EXPIRED = (
+    "this link is no longer valid", "link is no longer valid",
+    "please request again on the original device", "link has expired",
+    "code has expired", "此链接已失效", "链接已失效", "请在原设备上重新请求",
+    "已过期", "este enlace ya no es válido", "este enlace ya no es valido",
 )
+class HouseholdPageText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts, self.links, self.hidden = [], [], 0
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.hidden += 1
+        if tag == "a":
+            self.links.extend(v for k,v in attrs if k == "href" and v)
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.hidden = max(0, self.hidden - 1)
+    def handle_data(self, text):
+        if not self.hidden and text.strip():
+            self.parts.append(text.strip())
+
+class HouseholdCodeElement(HTMLParser):
+    """Read the same OTP element used by the existing customer helper."""
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.parts = []
+        self.codes = []
+    def handle_starttag(self, tag, attrs):
+        if self.depth:
+            if tag not in ("br", "img", "input", "hr", "meta", "link", "wbr"):
+                self.depth += 1
+        elif dict(attrs).get("data-uia") == "travel-verification-otp":
+            self.depth = 1
+            self.parts = []
+    def handle_endtag(self, tag):
+        if self.depth and tag not in ("br", "img", "input", "hr", "meta", "link", "wbr"):
+            self.depth -= 1
+            if self.depth == 0:
+                self.codes.append("".join(self.parts).strip())
+    def handle_data(self, text):
+        if self.depth:
+            self.parts.append(text)
+
+def household_allowed_url(url):
+    p = urlsplit(url)
+    host = (p.hostname or "").lower()
+    return (p.scheme == "https" and not p.username and not p.password and
+            p.port in (None,443) and
+            (host == "netflix.com" or host.endswith(".netflix.com") or
+             host == "yzm.4knaifei.cn"))
+
+def household_read_code(html):
+    page = HouseholdPageText()
+    page.feed(html)
+    text = " ".join(page.parts)
+    if any(phrase in text.lower() for phrase in HOUSEHOLD_EXPIRED):
+        return None, HOUSEHOLD_NO_CODE
+    otp = HouseholdCodeElement()
+    otp.feed(html)
+    if otp.codes:
+        values = {"".join(v.split()) for v in otp.codes}
+        if len(values) == 1 and re.fullmatch(r"[0-9]{4}", next(iter(values))):
+            return values.pop(), None
+        return None, "The household code element did not contain one valid four-digit code."
+    labeled = set(re.findall(r"(?:code|验证码|驗證碼)\s*(?:is\s*)?[:：-]?\s*([0-9]{4})(?![0-9])", text, re.I))
+    numbers = labeled or {p for p in page.parts if re.fullmatch(r"[0-9]{4}",p)}
+    if len(numbers) == 1:
+        return numbers.pop(), None
+    return None, "The household page did not provide a readable code. It may require JavaScript."
+
+def household_resolve_link(value):
+    if not isinstance(value,str):
+        return None, "The provider returned an unsupported household link."
+    if any(p in value.lower() for p in HOUSEHOLD_EXPIRED):
+        return None, HOUSEHOLD_NO_CODE
+    page = HouseholdPageText()
+    page.feed(value)
+    links = page.links or re.findall(r"https://[^\s<>\"']+",value)
+    links = list(dict.fromkeys(links))
+    if len(links) != 1:
+        return None, "The provider did not return one identifiable household link."
+    url = links[0]
+    try:
+        with requests.Session() as session:
+            for _ in range(4):
+                if not household_allowed_url(url):
+                    return None, "Household link domain is unsupported. Check the provider link format."
+                with session.get(url,headers={"User-Agent": "Mozilla/5.0"},timeout=(4,10),allow_redirects=False,stream=True) as response:
+                    if response.status_code in (301,302,303,307,308):
+                        target = response.headers.get("Location")
+                        if not target:
+                            break
+                        url = urljoin(url,target)
+                        continue
+                    if response.status_code in (404,410):
+                        return None, HOUSEHOLD_NO_CODE
+                    if response.status_code != 200:
+                        return None, "Household page is temporarily unavailable. Please try again."
+                    content=bytearray()
+                    for chunk in response.iter_content(65536):
+                        content.extend(chunk)
+                        if len(content)>2*1024*1024:
+                            return None, "Household page response is too large."
+                    return household_read_code(content.decode(response.encoding or "utf-8",errors="replace"))
+    except (requests.RequestException,ValueError):
+        return None, "Could not load the household page. Please try again."
+    return None, "The household link redirected too many times."
+
+# ---------------- SHARED FOURK CODE API / API TEST ROUTE ----------------
+FOURK_API_URL = "https://yzm.4knaifei.cn/index/api"
+
+MAX_LOOKUP_ATTEMPTS = 3
+LOOKUP_RETRY_DELAY_SECONDS = 2.5
+
+
+class ProviderHTTPError(ValueError):
+    def __init__(self, status_code):
+        self.status_code = status_code
+        super().__init__("Provider returned HTTP " + str(status_code))
+
+def php_json(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":")).replace("/", "\\/")
+
+def signed_payload(cdk, api_type, platform, key, secret, timestamp=None, nonce=None):
+    params = dict(apiType=api_type, ptType=platform, email=[cdk], appKey=key,
+                  timestamp=int(time.time()) if timestamp is None else timestamp,
+                  nonce=nonce or "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10)))
+    values = [php_json(v) if isinstance(v, list) else str(v)
+              for _, v in sorted(params.items())]
+    params["sign"] = hashlib.md5(("".join(values) + secret).encode("utf-8")).hexdigest()
+    return params
+
+def query_provider(payload):
+    with requests.post(FOURK_API_URL, json=payload, timeout=(5, 50), allow_redirects=False, stream=True) as response:
+        if response.status_code != 200:
+            raise ProviderHTTPError(response.status_code)
+        data = bytearray()
+        for chunk in response.iter_content(65536):
+            data.extend(chunk)
+            if len(data) > 2 * 1024 * 1024:
+                raise ValueError("Provider response exceeded the size limit.")
+        return json.loads(data)
+
+def field(mapping, name):
+    """Accept capitalization differences, but reject conflicting duplicate fields."""
+    if not isinstance(mapping, dict):
+        return None
+    values = [v for k, v in mapping.items() if str(k).casefold() == name.casefold()]
+    if len(values) > 1 and any(v != values[0] for v in values[1:]):
+        raise ValueError("Conflicting response fields")
+    return values[0] if values else None
+
+def numeric_status(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value.strip()):
+        return int(value.strip())
+    return None
+
+def response_structure(value, depth=0):
+    """Show schema only. Suppress arbitrary keys that might contain account data."""
+    if depth >= 6:
+        return type(value).__name__
+    if isinstance(value, dict):
+        known = {"code", "result", "list", "data", "status", "message", "msg",
+                 "email", "email_time", "pt", "count", "total", "items", "rows"}
+        return {
+            (str(k) if str(k).lower() in known else "field_%d" % i):
+            response_structure(v, depth + 1)
+            for i, (k, v) in enumerate(list(value.items())[:20])
+        }
+    if isinstance(value, list):
+        return {"type": "list", "sample_shapes": [response_structure(v, depth + 1) for v in value[:2]]}
+    if isinstance(value, str):
+        try:
+            nested = json.loads(value)
+            if isinstance(nested, (dict, list)):
+                return {"type": "JSON string", "structure": response_structure(nested, depth + 1)}
+        except (ValueError, TypeError):
+            pass
+    return type(value).__name__
+
+def provider_error_message(data):
+    if not isinstance(data, dict):
+        return ""
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    messages = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and numeric_status(field(row, "status")) != 1:
+            message = field(row, "message") or field(row, "msg")
+            if isinstance(message, str):
+                messages.append(message[:1000])
+    if not messages:
+        message = field(data, "message") or field(data, "msg")
+        if isinstance(message, str):
+            messages.append(message[:1000])
+    return " | ".join(messages[:3])
+
+def redact_diagnostic(text, sensitive_values):
+    for value in sorted((v for v in sensitive_values if v), key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
+    text = re.sub(r"https?://[^\s]+", "[URL redacted]", text)
+    text = re.sub(r"[^\s,;]+@[^\s,;]+", "[email redacted]", text)
+    return text
+
+def select_codes(data, kind):
+    size = 4 if kind == "signin" else 6
+    if not isinstance(data, dict):
+        return None, "Unexpected API response. Expected a JSON object."
+    status = numeric_status(field(data, "code"))
+    if status is None:
+        return None, "Unexpected API response. Missing or invalid code status field."
+    if status != 0:
+        return None, "Provider returned error code %s." % status
+    envelope = field(data, "result")
+    rows = field(envelope, "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list):
+        return None, "API reported success, but result.list has an unsupported format."
+    if not rows:
+        return None, "API query succeeded, but no account entries were returned."
+    selected = []
+    statuses = []
+    unsupported_result = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        status = numeric_status(field(row, "status"))
+        statuses.append(status)
+        if status != 1:
+            continue
+        value = field(row, "result")
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            unsupported_result = True
+            continue
+        text = str(value).strip()
+        if re.fullmatch(r"[0-9]{%d}" % size, text):
+            codes = {text}
+        else:
+            codes = set(re.findall(r"code\s*(?:is\s*)?[:：-]?\s*([0-9]{%d})(?![0-9])" % size, text, re.I))
+        if len(codes) == 1:
+            selected.append({"code": codes.pop(), "email_time": field(row, "email_time")})
+    if selected:
+        return selected, None
+    if -1 in statuses:
+        return None, "Email or password incorrect. Please check and try again."
+    if 0 in statuses and 1 not in statuses:
+        return None, "No code received. Please send a new code and try again."
+    if unsupported_result:
+        return None, "Provider account status 1, but the code result field is missing or unsupported."
+    if 1 not in statuses:
+        return None, "Provider returned an unknown account status."
+    return None, "API query succeeded, but no matching %s-digit code was returned." % size
+
+def household_selection(data):
+    if numeric_status(field(data, "code")) != 0:
+        return None, "Provider could not retrieve the household link."
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list) or not rows:
+        return None, HOUSEHOLD_NO_CODE
+    successful = [r for r in rows if numeric_status(field(r, "status")) == 1]
+    if not successful:
+        return None, HOUSEHOLD_NO_CODE
+    if len(successful) != 1:
+        return None, "The provider returned multiple household entries. A single destination is required."
+    code, error = household_resolve_link(field(successful[0], "result"))
+    return ([{"code": code, "source": "household page"}], None) if code else (None, error)
+
+def cache_account_key(email, password, platform):
+    # Preserve the existing account/credential/platform binding.
+    identity = json.dumps(
+        [platform, email.strip().lower(), password],
+        separators=(",", ":")
+    )
+    return hmac.new(
+        os.environ["FOURK_APP_SECRET"].encode(),
+        identity.encode(),
+        hashlib.sha256
+    ).hexdigest()
+
+
+def select_fresh_and_cache(raw_data, kind, email, password, platform):
+    """Validate API results and cache fresh codes without reading cached codes."""
+    account = cache_account_key(email, password, platform)
+    direct, original_error = select_codes(raw_data, kind)
+    candidates = {}
+
+    for option in ("signin", "verification"):
+        found, _ = select_codes(raw_data, option)
+        if found:
+            candidates[option] = found
+
+    if not candidates:
+        return None, original_error
+
+    api_cache_start_cleanup()
+    fresh = []
+    missing_time = False
+
+    for option, items in candidates.items():
+        for item in items:
+            try:
+                sent = api_cache_message_time(item["email_time"])
+            except (ValueError, TypeError, OverflowError):
+                missing_time = True
+                continue
+
+            # save() validates the original timestamp and the 15-minute TTL.
+            if api_cache_save(account, option, item["code"], sent):
+                if option == kind:
+                    fresh.append((sent, item))
+
+    if fresh:
+        _, newest = max(fresh, key=lambda entry: entry[0])
+        return [newest], None
+
+    if direct:
+        if missing_time:
+            return None, "The API omitted a valid email time. Please send a new code."
+        return None, "Code expired. Please send a new one."
+
+    return None, original_error or (
+        "No unexpired %d-digit code was returned." % required_code_length(kind)
+    )
+
+
+def final_cached_code(email, password, kind, platform):
+    """Read only the matching account and code type after all API retries."""
+    if kind not in ("signin", "verification"):
+        return []
+
+    account = cache_account_key(email, password, platform)
+    api_cache_start_cleanup()
+    found = api_cache_get(account, kind)
+
+    # get() already filters expired entries; verify the required length too.
+    return valid_lookup_codes([found], kind) if found else []
+
+
+def required_code_length(kind):
+    # Match the existing select_codes() and household_read_code() rules.
+    return 6 if kind == "verification" else 4
+
+
+def valid_lookup_codes(data, kind):
+    if not isinstance(data, list):
+        return []
+    size = required_code_length(kind)
+    return [
+        str(entry["code"])
+        for entry in data
+        if isinstance(entry, dict)
+        and re.fullmatch(r"[0-9]{%d}" % size, str(entry.get("code", "")))
+    ]
+
+
+def permanent_provider_error(raw_data):
+    """Don't repeat invalid-account or denied/rate-limited requests."""
+    if not isinstance(raw_data, dict):
+        return False
+
+    try:
+        if numeric_status(field(raw_data, "code")) in (401, 403, 429):
+            return True
+
+        rows = field(field(raw_data, "result"), "list")
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        statuses = [
+            numeric_status(field(row, "status"))
+            for row in rows
+            if isinstance(row, dict)
+        ] if isinstance(rows, list) else []
+
+        return bool(statuses) and all(status == -1 for status in statuses)
+    except ValueError:
+        return False
+
+
+def lookup_codes_with_retry(email, password, kind, platform):
+    """Make at most three fresh attempts, stopping after a valid code."""
+    if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
+        return [], "Service is not configured. Please contact support."
+    # Household API type 2 takes the email alone, unlike sign-in/verification.
+    if kind == "2":
+        password = ""
+    if (kind not in ("signin", "verification", "2") or "@" not in email
+            or (kind != "2" and not password) or len(email) > 254 or len(password) > 1024
+            or any(c in email + password for c in "\r\n")):
+        return [], "Invalid account input."
+
+    final_error = "No valid code was returned."
+    required = required_code_length(kind)
+
+    for attempt in range(1, MAX_LOOKUP_ATTEMPTS + 1):
+        try:
+            # Each attempt needs its own fresh timestamp, nonce and signature.
+            payload = signed_payload(
+                email if kind == "2" else email + "----" + password,
+                2 if kind == "2" else 1,
+                platform,
+                os.environ["FOURK_APP_KEY"],
+                os.environ["FOURK_APP_SECRET"]
+            )
+            raw_data = query_provider(payload)
+
+            if kind == "2":
+                data, error = household_selection(raw_data)
+            else:
+                data, error = select_fresh_and_cache(
+                    raw_data, kind, email, password, platform
+                )
+
+            codes = valid_lookup_codes(data, kind)
+            if not error and codes:
+                return codes, None
+
+            final_error = error or (
+                "No valid %d-digit code was returned." % required
+            )
+
+            if permanent_provider_error(raw_data):
+                return [], final_error
+
+            # Don't automatically retry a denied or ambiguous household URL.
+            # The existing resolver may also use this general error for HTTP 429.
+            if kind == "2" and any(
+                text in final_error.lower()
+                for text in (
+                    "domain is unsupported",
+                    "multiple household entries",
+                    "unsupported household link",
+                    "did not return one identifiable household link",
+                    "response is too large",
+                    "redirected too many times",
+                    "temporarily unavailable"
+                )
+            ):
+                return [], final_error
+
+        except ProviderHTTPError as exc:
+            final_error = "The API is currently unavailable. Please try again."
+            if exc.status_code == 429:
+                return [], "Too many requests. Please wait before trying again."
+            if exc.status_code not in (408,) and not 500 <= exc.status_code < 600:
+                return [], "The provider rejected the request. Please check your account details."
+
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+        except requests.RequestException:
+            final_error = "API connection failed or timed out."
+
+        except (ValueError, TypeError, AttributeError):
+            final_error = "The API returned an unexpected response."
+
+        if attempt < MAX_LOOKUP_ATTEMPTS:
+            time.sleep(LOOKUP_RETRY_DELAY_SECONDS)
+
+    # Only an exhausted retry sequence reaches this point. Explicit account,
+    # authorization and rate-limit failures above return without cache fallback.
+    if kind in ("signin", "verification"):
+        try:
+            cached_codes = final_cached_code(email, password, kind, platform)
+            if cached_codes:
+                return cached_codes, None
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+    return [], final_error
+
+
+@app.after_request
+def private_response(response):
+    # Former standalone Flask app's headers must not affect other routes.
+    if request.endpoint != "test_page" and not (
+        request.endpoint == "get_code" and request.method == "POST"
+    ):
+        return response
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    # Preserve the existing get-code page's own JavaScript and layout.
+    if request.endpoint != "test_page":
+        return response
+    nonce = secrets.token_urlsafe(24)
+    if response.mimetype == "text/html":
+        html = response.get_data(as_text=True)
+        html = re.sub(r"<script(?=[\s>])", '<script nonce="' + nonce + '"', html)
+        response.set_data(html)
+    handlers = ("toggleMenu()", "closePopup()")
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(h.encode()).digest()).decode() + "'" for h in handlers)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'nonce-" + nonce + "' 'unsafe-hashes' " + hashes +
+        "; img-src 'self' https://raw.githubusercontent.com data:; style-src 'self' 'unsafe-inline'; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    return response
+
+@app.route("/api-test", methods=["GET", "POST"], strict_slashes=False)
+def test_page():
+    configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
+    error = None
+    codes = []
+    requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
+    kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
+
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        password = "" if kind == "2" else request.form.get("password", "")
+        platform = "netflix"
+
+        if not configured:
+            error = "Service is not configured. Please contact support."
+        elif (requested_kind not in ("signin", "verification", "2")
+              or "@" not in email or (kind != "2" and not password)):
+            error = "Enter an account and choose a supported lookup."
+        elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
+            error = "Invalid account input."
+        else:
+            codes, error = lookup_codes_with_retry(
+                email, password, kind, platform
+            )
+
+    return render_template(
+        "api_test.html",
+        configured=configured,
+        error=error,
+        codes=codes,
+        kind=kind,
+        email=request.form.get("email", "")
+    )
 
 # ---------------- HELPERS ----------------
 def imap_connect():
@@ -2021,95 +2639,103 @@ def _extract_code_from_verification_link(url: str):
         app.logger.error("Verification link error: %s", e)
         return None, "Unable to access the verification link. Try again later."
 
+def household_code_from_mailbox(entered):
+    """Reuse the existing Mantapnet IMAP household lookup."""
+    entered = (entered or "").strip().lower()
+    if not entered.endswith("@mantapnet.com"):
+        return None, "Please enter an @mantapnet.com email."
+    code, error = None, None
+    mail = None
+    try:
+        mail = imaplib.IMAP4_SSL(IMAP_HOST)
+        mail.login(ADMIN_EMAIL, ADMIN_PASS)
+        mail.select("inbox")
+
+        since_str = (datetime.utcnow() - timedelta(days=1)).strftime("%d-%b-%Y")
+        mail, (s1, d1) = imap_uid_safe(mail,"search", None, f'(SINCE {since_str} SUBJECT "temporary access code")')
+        mail, (s2, d2) = imap_uid_safe(mail,"search", None, f'(SINCE {since_str} SUBJECT "Kod akses sementara")')
+
+        ids1 = d1[0].split() if s1 == "OK" and d1 and d1[0] else []
+        ids2 = d2[0].split() if s2 == "OK" and d2 and d2[0] else []
+        all_ids = ids1 + ids2
+
+        if not all_ids:
+            error = "No recent 'Temporary Access Code' emails found."
+        else:
+            matched_uid = None
+            cutoff = datetime.now(UTC) - timedelta(minutes=20)   # a bit wider window
+            entered_l = entered.lower()
+
+            # look at up to last 200 (safer if inbox busy)
+            for uid in reversed(all_ids[-200:]):
+                mail, (st_hdr, hdr) = imap_uid_safe(mail,"fetch", uid, '(BODY.PEEK[HEADER.FIELDS (DATE SUBJECT TO FROM)])')
+                if st_hdr != "OK" or not hdr or not hdr[0]:
+                    continue
+
+                msg_hdr = email.message_from_bytes(hdr[0][1])
+
+                # Parse header date -> aware UTC
+                dt_tuple = email.utils.parsedate_tz(msg_hdr.get("Date"))
+                if dt_tuple:
+                    sent_utc = datetime.fromtimestamp(email.utils.mktime_tz(dt_tuple), tz=UTC)
+                    # don't BREAK on older mail; just skip and continue
+                    if sent_utc < cutoff:
+                        continue
+
+                # Fetch full body once and extract
+                mail, (st_body, body_data) = imap_uid_safe(mail,"fetch", uid, "(BODY.PEEK[])")
+                if st_body != "OK" or not body_data or not body_data[0]:
+                    continue
+
+                body = _extract_email_body(email.message_from_bytes(body_data[0][1])) or ""
+                if entered_l in body.lower():
+                    matched_uid = uid
+                    break
+
+            if matched_uid:
+                mail, (st_full, full_data) = imap_uid_safe(mail,"fetch", matched_uid, "(BODY.PEEK[])")
+                if st_full == "OK" and full_data and full_data[0]:
+                    full_msg = email.message_from_bytes(full_data[0][1])
+                    body = _extract_email_body(full_msg) or ""
+
+                    m = _re.search(r'https?://[^\s"<>\]]+', body)
+                    link = m.group(0) if m else None
+
+                    if link:
+                        code, err = _extract_code_from_verification_link(link)
+                        if err:
+                            error = err
+                    else:
+                        error = "No verification link found in the email."
+                else:
+                    error = "Unable to read the matched email."
+            else:
+                error = "No matching email found for that address within the last 15 minutes."
+
+    except Exception as e:
+        app.logger.warning("Mantapnet household lookup failed (%s)", type(e).__name__)
+        error = "System is busy or timed out. Please try again."
+    finally:
+        if mail is not None:
+            try:
+                mail.logout()
+            except Exception:
+                pass
+
+    return code, error
+
+
 @app.route("/household-code", methods=["GET", "POST"])
 def household_code():
-    """
-    Looks for Netflix 'temporary access code' / 'Kod akses sementara'
-    matching the entered @mantapnet.com email in the last 15 minutes.
-    """
-    code, error = None, None
     entered = ""
-
+    code, error = None, None
     if request.method == "POST":
         entered = (request.form.get("email") or "").strip().lower()
-        if not entered.endswith("@mantapnet.com"):
-            return render_template("household_code.html", email=entered, code=None,
-                                   error="Please enter an @mantapnet.com email.")
-
-        try:
-            mail = imaplib.IMAP4_SSL(IMAP_HOST)
-            mail.login(ADMIN_EMAIL, ADMIN_PASS)
-            mail.select("inbox")
-
-            since_str = (datetime.utcnow() - timedelta(days=1)).strftime("%d-%b-%Y")
-            mail, (s1, d1) = imap_uid_safe(mail,"search", None, f'(SINCE {since_str} SUBJECT "temporary access code")')
-            mail, (s2, d2) = imap_uid_safe(mail,"search", None, f'(SINCE {since_str} SUBJECT "Kod akses sementara")')
-
-            ids1 = d1[0].split() if s1 == "OK" and d1 and d1[0] else []
-            ids2 = d2[0].split() if s2 == "OK" and d2 and d2[0] else []
-            all_ids = ids1 + ids2
-
-            if not all_ids:
-                error = "No recent 'Temporary Access Code' emails found."
-            else:
-                matched_uid = None
-                cutoff = datetime.now(UTC) - timedelta(minutes=20)   # a bit wider window
-                entered_l = entered.lower()
-
-                # look at up to last 200 (safer if inbox busy)
-                for uid in reversed(all_ids[-200:]):
-                    mail, (st_hdr, hdr) = imap_uid_safe(mail,"fetch", uid, '(BODY.PEEK[HEADER.FIELDS (DATE SUBJECT TO FROM)])')
-                    if st_hdr != "OK" or not hdr or not hdr[0]:
-                        continue
-
-                    msg_hdr = email.message_from_bytes(hdr[0][1])
-
-                    # Parse header date -> aware UTC
-                    dt_tuple = email.utils.parsedate_tz(msg_hdr.get("Date"))
-                    if dt_tuple:
-                        sent_utc = datetime.fromtimestamp(email.utils.mktime_tz(dt_tuple), tz=UTC)
-                        # don't BREAK on older mail; just skip and continue
-                        if sent_utc < cutoff:
-                            continue
-
-                    # Fetch full body once and extract
-                    mail, (st_body, body_data) = imap_uid_safe(mail,"fetch", uid, "(BODY.PEEK[])")
-                    if st_body != "OK" or not body_data or not body_data[0]:
-                        continue
-
-                    body = _extract_email_body(email.message_from_bytes(body_data[0][1])) or ""
-                    if entered_l in body.lower():
-                        matched_uid = uid
-                        break
-
-                if matched_uid:
-                    mail, (st_full, full_data) = imap_uid_safe(mail,"fetch", matched_uid, "(BODY.PEEK[])")
-                    if st_full == "OK" and full_data and full_data[0]:
-                        full_msg = email.message_from_bytes(full_data[0][1])
-                        body = _extract_email_body(full_msg) or ""
-
-                        m = _re.search(r'https?://[^\s"<>\]]+', body)
-                        link = m.group(0) if m else None
-
-                        if link:
-                            code, err = _extract_code_from_verification_link(link)
-                            if err:
-                                error = err
-                        else:
-                            error = "No verification link found in the email."
-                    else:
-                        error = "Unable to read the matched email."
-                else:
-                    error = "No matching email found for that address within the last 15 minutes."
-
-            mail.logout()
-        except Exception as e:
-            app.logger.exception("Household code error: %s", e)
-            error = f"Error: {e}"
-
-    return render_template("household_code.html",
-                           email=entered if request.method == "POST" else "",
+        code, error = household_code_from_mailbox(entered)
+    return render_template("household_code.html", email=entered,
                            code=code, error=error)
+
+
 
 def should_append_xx39(
     account_email,
@@ -2560,19 +3186,62 @@ def private_profile_checkout():
         total=total
     )
 
+def get_provider_code(address, password, kind):
+    """Shared customer-facing API lookup; preserve existing password/CDK rules."""
+    if kind == "household":
+        # Household codes use email only; do not resolve or transmit a password.
+        codes, error = lookup_codes_with_retry(address, "", "2", "netflix")
+    else:
+        if not password:
+            return None, "Please enter both email and password."
+        real_password, password_error = resolve_account_password(address, password)
+        if password_error:
+            return None, password_error
+        cdk_password = build_cdk_password(address, real_password)
+        codes, error = lookup_codes_with_retry(address, cdk_password, kind, "netflix")
+    return (codes[0], None) if codes else (None, error)
+
+
+def get_customer_code(address, password, kind):
+    # Mantapnet addresses continue to use their own IMAP mailbox.
+    if address.lower().endswith("@mantapnet.com"):
+        methods = {
+            "signin": get_mantapnet_signin_code,
+            "verification": get_mantapnet_verification_code,
+            "household": household_code_from_mailbox,
+        }
+        return methods[kind](address)
+
+    if kind in ("signin", "verification"):
+        if not password:
+            return None, "Please enter both email and password."
+        # The existing mailbox API checks the secret-file list first.
+        # This fallback is called ONLY for emails not listed in it.
+        return retrieve_mailbox_api(
+            address, password, kind,
+            lambda email, pwd: get_provider_code(email, pwd, kind)
+        )
+
+    # The mailbox API supports sign-in and verification, not household.
+    # Preserve the pre-existing household lookup for those listed accounts.
+    try:
+        mailbox_entry = mailbox_api_entry(address)
+    except (OSError, ValueError):
+        return None, "Mailbox account configuration is unavailable."
+    if mailbox_entry is not None:
+        # If a password was supplied, reject a mismatch; the old household
+        # route already supported the email-only flow for these accounts.
+        if password and not hmac.compare_digest(mailbox_entry[0].encode(), password.encode()):
+            return None, "Incorrect email or password."
+        return get_outlook_household_code(address)
+
+    return get_provider_code(address, password, "household")
+
+
 @app.route("/get-code", methods=["GET", "POST"])
 def get_code():
-    selected = request.args.get(
-        "type",
-        "signin"
-    )
-
-    valid_types = {
-        "signin",
-        "verification",
-        "household"
-    }
-
+    valid_types = {"signin", "verification", "household"}
+    selected = request.args.get("type", "signin")
     if selected not in valid_types:
         selected = "signin"
 
@@ -2582,155 +3251,25 @@ def get_code():
     error = None
 
     if request.method == "POST":
-        selected = request.form.get(
-            "code_type",
-            "signin"
-        )
+        selected = request.form.get("code_type", "signin")
+        email_value = (request.form.get("email") or "").strip()
+        password_value = "" if selected == "household" else (request.form.get("password") or "").strip()
 
         if selected not in valid_types:
             selected = "signin"
             error = "Invalid code type."
-
-        email_value = (
-            request.form.get("email") or ""
-        ).strip()
-
-        password_value = (
-            request.form.get("password") or ""
-        ).strip()
-
-        email_lower = email_value.lower()
-
-        is_mantapnet_email = (
-            email_lower.endswith("@mantapnet.com")
-        )
-
-        if not error:
-
-            # =============================================
-            # SIGN-IN CODE
-            # =============================================
-            if selected == "signin":
-
-                if not email_value:
-                    error = "Please enter the account email."
-
-                elif is_mantapnet_email:
-                    # Mantapnet email:
-                    # use direct IMAP search, no password required.
-                    code, error = get_mantapnet_signin_code(
-                        email_value
-                    )
-
-                elif not password_value:
-                    error = (
-                        "Please enter both email and password."
-                    )
-
-                else:
-                    # Outlook/Hotmail/other accounts:
-                    # use your existing Playwright/CDK method.
-                    try:
-                        code, error = get_signin_with_mailbox_api(
-                            email_value,
-                            password_value
-                        )
-
-                    except Exception as exc:
-                        app.logger.exception(
-                            "Sign-in code error: %s",
-                            exc
-                        )
-
-                        error = (
-                            "System is busy or timed out. "
-                            "Please try again."
-                        )
-
-            # =============================================
-            # VERIFICATION CODE
-            # =============================================
-            elif selected == "verification":
-
-                if not email_value:
-                    error = "Please enter the account email."
-
-                elif is_mantapnet_email:
-                    # Search:
-                    # Your verification code
-                    # Kod pengesahan anda
-                    code, error = (
-                        get_mantapnet_verification_code(
-                            email_value
-                        )
-                    )
-
-                elif not password_value:
-                    error = (
-                        "Please enter both email and password."
-                    )
-
-                else:
-                    try:
-                        code, error = get_verification_with_mailbox_api(
-                            email_value,
-                            password_value
-                        )
-
-                    except Exception as exc:
-                        app.logger.exception(
-                            "Verification code error: %s",
-                            exc
-                        )
-
-                        error = (
-                            "System is busy or timed out. "
-                            "Please try again."
-                        )
-
-            # =============================================
-            # HOUSEHOLD CODE
-            # =============================================
-            elif selected == "household":
-
-                if not email_value:
-                    error = "Please enter the account email."
-
-                elif is_mantapnet_email:
-                    # Use your existing Mantapnet household
-                    # mailbox method.
-                    try:
-                        code, error = household_code_from_mailbox(
-                            email_value
-                        )
-
-                    except NameError:
-                        # Use this only if you have not yet
-                        # extracted /household-code into a helper.
-                        error = (
-                            "The Mantapnet household helper has "
-                            "not been connected yet."
-                        )
-
-                else:
-                    # Outlook/Hotmail household method.
-                    try:
-                        code, error = (
-                            get_outlook_household_code(
-                                email_value
-                            )
-                        )
-
-                    except Exception as exc:
-                        app.logger.exception(
-                            "Household code error: %s",
-                            exc
-                        )
-
-                        error = (
-                            "System is busy or timed out. "
-                            "Please try again."
-                        )
+        elif "@" not in email_value:
+            error = "Please enter the account email."
+        elif (len(email_value) > 254 or len(password_value) > 1024
+              or any(c in email_value + password_value for c in "\r\n")):
+            error = "Invalid account input."
+        else:
+            try:
+                code, error = get_customer_code(email_value, password_value, selected)
+            except Exception as exc:
+                # Don't expose provider response data, passwords or links in logs.
+                app.logger.warning("Get Code lookup failed (%s)", type(exc).__name__)
+                error = "System is busy or timed out. Please try again."
 
     return render_template(
         "get_code.html",
@@ -2740,6 +3279,7 @@ def get_code():
         code=code,
         error=error
     )
+
 
 # =========================================================
 # SHORT CODE GUIDE PAGES
@@ -2771,7 +3311,6 @@ def use_password_picture():
 
 # ---------------- MAIN ----------------
 
-from mailbox_api import retrieve as retrieve_mailbox_api
 
 def get_signin_with_mailbox_api(address, password):
     return retrieve_mailbox_api(address, password, "signin", get_auto_sign_in_code)
