@@ -209,26 +209,26 @@ def private_response(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     return response
 
 @app.route("/", methods=["GET", "POST"])
 @app.route("/api-test", methods=["GET", "POST"])
 def test_page():
-    configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET", "API_TEST_ACCESS_KEY"))
+    configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
     error = result = elapsed = None
-    kind = request.form.get("api_type", "signin")
+    kind = request.form.get("api_type", request.args.get("type", "signin"))
+    if kind not in ("signin", "verification", "2"):
+        kind = "signin"
     if request.method == "POST":
         if not configured:
-            error = "Configure the three server environment variables before testing."
-        elif not hmac.compare_digest(request.form.get("access_key", "").encode(), os.environ["API_TEST_ACCESS_KEY"].encode()):
-            error = "Incorrect test access key."
+            error = "Service is not configured. Please contact support."
         else:
             email = request.form.get("email", "").strip()
             password = request.form.get("password", "")
             kind = request.form.get("api_type", "")
-            platform = request.form.get("platform", "")
-            if kind not in ("signin", "verification", "2") or platform not in ("netflix", "disney") or "@" not in email or not password:
+            platform = "netflix"
+            if kind not in ("signin", "verification", "2") or platform != "netflix" or "@" not in email or not password:
                 error = "Enter an account and choose a supported lookup."
             elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
                 error = "Invalid account input."
@@ -246,7 +246,7 @@ def test_page():
                             if message:
                                 message = redact_diagnostic(message, [
                                     os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
-                                    request.form.get("access_key", ""), email, password,
+                                    email, password,
                                     payload["sign"]])
                                 error += " Provider message: " + message
                             data = {"response_structure": response_structure(raw_data)}
@@ -263,7 +263,16 @@ def test_page():
                 except (ValueError, TypeError, AttributeError):
                     error = "The API returned an unexpected response."
                 elapsed = round(time.monotonic() - started, 2)
-    return render_template("api_test.html", configured=configured, error=error, result=result, elapsed=elapsed, kind=kind)
+    codes = []
+    if result and not error:
+        try:
+            parsed = json.loads(result)
+            if isinstance(parsed, list):
+                codes = [entry["code"] for entry in parsed if isinstance(entry, dict) and re.fullmatch(r"[0-9]{4}|[0-9]{6}", str(entry.get("code", "")))]
+        except (ValueError, TypeError):
+            pass
+    return render_template("api_test.html", configured=configured, error=error, codes=codes,
+                           kind=kind, email=request.form.get("email", ""))
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5056")), debug=False)
