@@ -16,8 +16,8 @@ import requests
 app = Flask(__name__)
 URL = "https://yzm.4knaifei.cn/index/api"
 
-MAX_LOOKUP_ATTEMPTS = 5
-LOOKUP_RETRY_DELAY_SECONDS = 1.0
+MAX_LOOKUP_ATTEMPTS = 2
+LOOKUP_RETRY_DELAY_SECONDS = 5.1
 
 
 class ProviderHTTPError(ValueError):
