@@ -254,8 +254,8 @@ def household_resolve_link(value):
 # ---------------- SHARED FOURK CODE API / API TEST ROUTE ----------------
 FOURK_API_URL = "https://yzm.4knaifei.cn/index/api"
 
-MAX_LOOKUP_ATTEMPTS = 3
-LOOKUP_RETRY_DELAY_SECONDS = 2.5
+MAX_LOOKUP_ATTEMPTS = 2
+LOOKUP_RETRY_DELAY_SECONDS = 5.1
 
 
 class ProviderHTTPError(ValueError):
@@ -352,6 +352,17 @@ def redact_diagnostic(text, sensitive_values):
     text = re.sub(r"[^\s,;]+@[^\s,;]+", "[email redacted]", text)
     return text
 
+def no_code_found_message(kind):
+    """Customer-friendly missing-code message for each API lookup type."""
+    labels = {"signin": "sign-in", "verification": "verification"}
+    if kind in labels:
+        return (
+            f"No {labels[kind]} code was found. "
+            "Please make sure you sent the email and try again."
+        )
+    return "No valid code was returned."
+
+
 def select_codes(data, kind):
     size = 4 if kind == "signin" else 6
     if not isinstance(data, dict):
@@ -368,7 +379,7 @@ def select_codes(data, kind):
     if not isinstance(rows, list):
         return None, "API reported success, but result.list has an unsupported format."
     if not rows:
-        return None, "API query succeeded, but no account entries were returned."
+        return None, no_code_found_message(kind)
     selected = []
     statuses = []
     unsupported_result = False
@@ -395,12 +406,12 @@ def select_codes(data, kind):
     if -1 in statuses:
         return None, "Email or password incorrect. Please check and try again."
     if 0 in statuses and 1 not in statuses:
-        return None, "No code received. Please send a new code and try again."
+        return None, no_code_found_message(kind)
     if unsupported_result:
-        return None, "Provider account status 1, but the code result field is missing or unsupported."
+        return None, no_code_found_message(kind)
     if 1 not in statuses:
         return None, "Provider returned an unknown account status."
-    return None, "API query succeeded, but no matching %s-digit code was returned." % size
+    return None, no_code_found_message(kind)
 
 def household_selection(data):
     if numeric_status(field(data, "code")) != 0:
@@ -471,9 +482,7 @@ def select_fresh_and_cache(raw_data, kind, email, password, platform):
             return None, "The API omitted a valid email time. Please send a new code."
         return None, "Code expired. Please send a new one."
 
-    return None, original_error or (
-        "No unexpired %d-digit code was returned." % required_code_length(kind)
-    )
+    return None, original_error or no_code_found_message(kind)
 
 
 def final_cached_code(email, password, kind, platform):
@@ -541,8 +550,7 @@ def lookup_codes_with_retry(email, password, kind, platform):
             or any(c in email + password for c in "\r\n")):
         return [], "Invalid account input."
 
-    final_error = "No valid code was returned."
-    required = required_code_length(kind)
+    final_error = no_code_found_message(kind)
 
     for attempt in range(1, MAX_LOOKUP_ATTEMPTS + 1):
         try:
@@ -568,7 +576,9 @@ def lookup_codes_with_retry(email, password, kind, platform):
                 return codes, None
 
             final_error = error or (
-                "No valid %d-digit code was returned." % required
+                no_code_found_message(kind)
+                if kind in ("signin", "verification")
+                else "No valid 4-digit code was returned."
             )
 
             if permanent_provider_error(raw_data):
