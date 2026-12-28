@@ -1,21 +1,24 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mantapnet API test</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Get Code | Mantapnet</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#0c1020;color:#edf1fa;font:16px system-ui,sans-serif}main{max-width:720px;margin:48px auto;padding:24px}section{background:#10182e;border:1px solid #293553;border-radius:18px;padding:28px}h1{color:#ff512e;margin-top:0}p{line-height:1.6;color:#b5c1d8}label{display:block;font-weight:650;margin:20px 0 8px}input,select,button{width:100%;padding:13px;border-radius:10px;border:1px solid #30405e;background:#101827;color:#fff;font:inherit}button{background:#f54b28;border:0;margin-top:26px;font-weight:750;cursor:pointer}.notice{padding:14px;border:1px solid #735329;border-radius:10px}.error{color:#ffb3a5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#080e1b;padding:18px;border-radius:12px;font-size:13px}small{color:#b5c1d8}button:disabled{opacity:.5}
-</style></head><body><main><section>
-<small>MANTAPNET &middot; TESTING</small><h1>API account lookup</h1>
-<p>Test one account through the 4knaifei API. This page does not change the customer code-retrieval flow.</p>
-{% if not configured %}<p class="notice">Setup required. Configure FOURK_APP_KEY, FOURK_APP_SECRET and API_TEST_ACCESS_KEY on the server.</p>{% endif %}
-<form method="post" autocomplete="off">
-<label for="access">Test access key</label><input id="access" name="access_key" type="password" required autocomplete="off">
-<label for="email">Account email</label><input id="email" name="email" type="email" required maxlength="254">
-<label for="password">Account password / CDK password</label><input id="password" name="password" type="password" required autocomplete="off">
-<label for="platform">Platform</label><select id="platform" name="platform"><option value="netflix">Netflix</option><option value="disney">Disney</option></select>
-<label for="kind">Lookup</label><select id="kind" name="api_type"><option value="signin" {% if kind == 'signin' %}selected{% endif %}>Sign-in code - 4 digits</option><option value="verification" {% if kind == 'verification' %}selected{% endif %}>Verification code - 6 digits</option><option value="2" {% if kind == '2' %}selected{% endif %}>Household code</option></select>
-<button type="submit" {% if not configured %}disabled{% endif %}>Run API test</button>
-<p><small>A request can take up to about a minute. Submit once and wait for the result.</small></p>
+*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#f1f5f9;font:14px Arial,sans-serif}.page{max-width:1000px;margin:auto;padding:24px 14px 50px}.picker{display:flex;max-width:680px;margin:0 auto 40px;gap:6px;padding:6px;border:1px solid #313847;background:#101726;border-radius:18px}.picker a{flex:1;text-align:center;padding:14px 6px;border-radius:12px;color:#94a3b8;text-decoration:none;font-weight:800}.picker a.active{background:#fff;color:#0e162e}.card{max-width:550px;margin:0 auto;background:#0e162e;border:1px solid #1f2b4a;border-radius:16px;padding:30px;box-shadow:0 8px 25px #0003}h1{text-align:center;color:#ee4d2d;font-size:28px;font-weight:900;margin:0 0 28px}label{display:block;font-weight:700;margin:0 0 10px}input{display:block;width:100%;background:#101827;border:1px solid #263450;border-radius:11px;padding:14px;color:#fff;font:inherit;margin-bottom:24px}button{cursor:pointer;border:0;border-radius:11px;padding:14px;font:700 15px Arial;color:#fff;background:#ee4d2d
+</style></head><body><main class="page">
+<nav class="picker" aria-label="Code type">
+{% for value,label in [('signin','Sign-In Code'),('verification','Verification Code'),('2','Household Code')] %}
+<a href="?type={{ value }}" class="{{ 'active' if kind == value else '' }}" {% if kind == value %}aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}</nav>
+<section class="card">
+<h1>Get {{ {'signin':'Sign-In','verification':'Verification','2':'Household'}[kind] }} Code</h1>
+<form method="post" id="code-form">
+<input type="hidden" name="api_type" value="{{ kind }}">
+<label for="email">Account Email:</label><input id="email" type="email" name="email" value="{{ email }}" autocomplete="username" required maxlength="254">
+<label for="password">Account Password:</label><input id="password" type="password" name="password" autocomplete="current-password" required maxlength="1024">
+<button id="submit-code" type="submit" {% if not configured %}disabled{% endif %}>Get Latest Code</button>
+<p id="loading" class="loading" role="status" hidden>Checking for your latest code. Please wait…</p>
 </form>
-{% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
-{% if elapsed is not none %}<p>Request time &middot; {{ elapsed }} seconds</p>{% endif %}
-{% if result %}<h2>{% if error %}Response structure{% elif kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Household code{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
-</section></main></body></html>
+{% if not configured %}<p class="error">Service is not configured. Please contact support.</p>{% endif %}
+{% if email %}<p class="email">Entered email: {{ email }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% for code in codes %}<div class="code">{{ code }}</div><button class="copy" type="button" data-copy="{{ code }}">Copy Code</button>{% endfor %}
+<div class="instructions"><b>Instructions:</b><ol><li>Enter the account email and password.</li><li>Send the {{ {'signin':'sign-in','verification':'verification','2':'household'}[kind] }} code email first.</li><li>Click Get Latest Code.</li><li>Please wait around 20–60 seconds.</li></ol></div>
+</section></main><script src="{{ url_for('static',filename='api_code_page.js') }}" defer></script></body></html>
