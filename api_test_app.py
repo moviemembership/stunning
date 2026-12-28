@@ -76,6 +76,31 @@ def response_structure(value, depth=0):
             pass
     return type(value).__name__
 
+def provider_error_message(data):
+    if not isinstance(data, dict):
+        return ""
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    messages = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and numeric_status(field(row, "status")) != 1:
+            message = field(row, "message") or field(row, "msg")
+            if isinstance(message, str):
+                messages.append(message[:1000])
+    if not messages:
+        message = field(data, "message") or field(data, "msg")
+        if isinstance(message, str):
+            messages.append(message[:1000])
+    return " | ".join(messages[:3])
+
+def redact_diagnostic(text, sensitive_values):
+    for value in sorted((v for v in sensitive_values if v), key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
+    text = re.sub(r"https?://[^\s]+", "[URL redacted]", text)
+    text = re.sub(r"[^\s,;]+@[^\s,;]+", "[email redacted]", text)
+    return text
+
 def select_codes(data, kind):
     size = 4 if kind == "signin" else 6
     if not isinstance(data, dict):
@@ -164,6 +189,13 @@ def test_page():
                         raw_data = data
                         data, error = select_codes(data, kind)
                         if error:
+                            message = provider_error_message(raw_data)
+                            if message:
+                                message = redact_diagnostic(message, [
+                                    os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
+                                    request.form.get("access_key", ""), email, password,
+                                    payload["sign"]])
+                                error += " Provider message: " + message
                             data = {"response_structure": response_structure(raw_data)}
                     result = json.dumps(data, ensure_ascii=False, indent=2) if data is not None else ""
                     for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
