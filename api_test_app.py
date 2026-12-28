@@ -16,6 +16,15 @@ import requests
 app = Flask(__name__)
 URL = "https://yzm.4knaifei.cn/index/api"
 
+MAX_LOOKUP_ATTEMPTS = 3
+LOOKUP_RETRY_DELAY_SECONDS = 1.0
+
+
+class ProviderHTTPError(ValueError):
+    def __init__(self, status_code):
+        self.status_code = status_code
+        super().__init__("Provider returned HTTP " + str(status_code))
+
 def php_json(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":")).replace("/", "\\/")
 
@@ -31,7 +40,7 @@ def signed_payload(cdk, api_type, platform, key, secret, timestamp=None, nonce=N
 def query_provider(payload):
     with requests.post(URL, json=payload, timeout=(5, 50), allow_redirects=False, stream=True) as response:
         if response.status_code != 200:
-            raise ValueError("Provider returned HTTP " + str(response.status_code))
+            raise ProviderHTTPError(response.status_code)
         data = bytearray()
         for chunk in response.iter_content(65536):
             data.extend(chunk)
@@ -171,21 +180,37 @@ def household_selection(data):
     code, error = household_api.resolve_link(field(successful[0], "result"))
     return ([{"code": code, "source": "household page"}], None) if code else (None, error)
 
-def cached_selection(raw_data, kind, email, password, platform):
-    # Bind cached entries to the submitted CDK and platform, without storing credentials.
-    identity = json.dumps([platform, email.strip().lower(), password], separators=(",", ":"))
-    account = hmac.new(os.environ["FOURK_APP_SECRET"].encode(), identity.encode(), hashlib.sha256).hexdigest()
+def cache_account_key(email, password, platform):
+    # Preserve the existing account/credential/platform binding.
+    identity = json.dumps(
+        [platform, email.strip().lower(), password],
+        separators=(",", ":")
+    )
+    return hmac.new(
+        os.environ["FOURK_APP_SECRET"].encode(),
+        identity.encode(),
+        hashlib.sha256
+    ).hexdigest()
+
+
+def select_fresh_and_cache(raw_data, kind, email, password, platform):
+    """Validate API results and cache fresh codes without reading cached codes."""
+    account = cache_account_key(email, password, platform)
     direct, original_error = select_codes(raw_data, kind)
     candidates = {}
+
     for option in ("signin", "verification"):
         found, _ = select_codes(raw_data, option)
         if found:
             candidates[option] = found
+
     if not candidates:
-        # No cache fallback for invalid CDKs, provider errors or unrecognized payloads.
-        return direct, original_error
+        return None, original_error
+
     code_cache.start_cleanup()
+    fresh = []
     missing_time = False
+
     for option, items in candidates.items():
         for item in items:
             try:
@@ -193,17 +218,161 @@ def cached_selection(raw_data, kind, email, password, platform):
             except (ValueError, TypeError, OverflowError):
                 missing_time = True
                 continue
-            code_cache.save(account, option, item["code"], sent)
-    found = code_cache.get(account, kind)
-    if found:
-        if direct and any(item["code"] == found["code"] for item in direct):
-            found["source"] = "API"
-        return [found], None
-    if missing_time:
-        return None, "No cached code is available. The API omitted a valid email time, so its code could not be cached safely."
+
+            # save() validates the original timestamp and the 15-minute TTL.
+            if code_cache.save(account, option, item["code"], sent):
+                if option == kind:
+                    fresh.append((sent, item))
+
+    if fresh:
+        _, newest = max(fresh, key=lambda entry: entry[0])
+        return [newest], None
+
     if direct:
+        if missing_time:
+            return None, "The API omitted a valid email time. Please send a new code."
         return None, "Code expired. Please send a new one."
-    return None, "No unexpired %s-digit code is stored. Please send a new one." % (4 if kind == "signin" else 6)
+
+    return None, original_error or (
+        "No unexpired %d-digit code was returned." % required_code_length(kind)
+    )
+
+
+def final_cached_code(email, password, kind, platform):
+    """Read only the matching account and code type after all API retries."""
+    if kind not in ("signin", "verification"):
+        return []
+
+    account = cache_account_key(email, password, platform)
+    code_cache.start_cleanup()
+    found = code_cache.get(account, kind)
+
+    # get() already filters expired entries; verify the required length too.
+    return valid_lookup_codes([found], kind) if found else []
+
+
+def required_code_length(kind):
+    # Match the existing select_codes() and household_api.read_code() rules.
+    return 6 if kind == "verification" else 4
+
+
+def valid_lookup_codes(data, kind):
+    if not isinstance(data, list):
+        return []
+    size = required_code_length(kind)
+    return [
+        str(entry["code"])
+        for entry in data
+        if isinstance(entry, dict)
+        and re.fullmatch(r"[0-9]{%d}" % size, str(entry.get("code", "")))
+    ]
+
+
+def permanent_provider_error(raw_data):
+    """Don't repeat invalid-account or denied/rate-limited requests."""
+    if not isinstance(raw_data, dict):
+        return False
+
+    try:
+        if numeric_status(field(raw_data, "code")) in (401, 403, 429):
+            return True
+
+        rows = field(field(raw_data, "result"), "list")
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        statuses = [
+            numeric_status(field(row, "status"))
+            for row in rows
+            if isinstance(row, dict)
+        ] if isinstance(rows, list) else []
+
+        return bool(statuses) and all(status == -1 for status in statuses)
+    except ValueError:
+        return False
+
+
+def lookup_codes_with_retry(email, password, kind, platform):
+    """Make at most three fresh attempts, stopping after a valid code."""
+    final_error = "No valid code was returned."
+    required = required_code_length(kind)
+
+    for attempt in range(1, MAX_LOOKUP_ATTEMPTS + 1):
+        try:
+            # Each attempt needs its own fresh timestamp, nonce and signature.
+            payload = signed_payload(
+                email + "----" + password,
+                2 if kind == "2" else 1,
+                platform,
+                os.environ["FOURK_APP_KEY"],
+                os.environ["FOURK_APP_SECRET"]
+            )
+            raw_data = query_provider(payload)
+
+            if kind == "2":
+                data, error = household_selection(raw_data)
+            else:
+                data, error = select_fresh_and_cache(
+                    raw_data, kind, email, password, platform
+                )
+
+            codes = valid_lookup_codes(data, kind)
+            if not error and codes:
+                return codes, None
+
+            final_error = error or (
+                "No valid %d-digit code was returned." % required
+            )
+
+            if permanent_provider_error(raw_data):
+                return [], final_error
+
+            # Don't automatically retry a denied or ambiguous household URL.
+            # The existing resolver may also use this general error for HTTP 429.
+            if kind == "2" and any(
+                text in final_error.lower()
+                for text in (
+                    "domain is unsupported",
+                    "multiple household entries",
+                    "unsupported household link",
+                    "did not return one identifiable household link",
+                    "response is too large",
+                    "redirected too many times",
+                    "temporarily unavailable"
+                )
+            ):
+                return [], final_error
+
+        except ProviderHTTPError as exc:
+            final_error = "The API is currently unavailable. Please try again."
+            if exc.status_code == 429:
+                return [], "Too many requests. Please wait before trying again."
+            if exc.status_code not in (408,) and not 500 <= exc.status_code < 600:
+                return [], "The provider rejected the request. Please check your account details."
+
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+        except requests.RequestException:
+            final_error = "API connection failed or timed out."
+
+        except (ValueError, TypeError, AttributeError):
+            final_error = "The API returned an unexpected response."
+
+        if attempt < MAX_LOOKUP_ATTEMPTS:
+            time.sleep(LOOKUP_RETRY_DELAY_SECONDS)
+
+    # Only an exhausted retry sequence reaches this point. Explicit account,
+    # authorization and rate-limit failures above return without cache fallback.
+    if kind in ("signin", "verification"):
+        try:
+            cached_codes = final_cached_code(email, password, kind, platform)
+            if cached_codes:
+                return cached_codes, None
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+    return [], final_error
+
 
 @app.after_request
 def private_response(response):
@@ -227,63 +396,36 @@ def private_response(response):
 @app.route("/api-test", methods=["GET", "POST"])
 def test_page():
     configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
-    error = result = elapsed = None
-    kind = request.form.get("api_type", request.args.get("type", "signin"))
-    if kind not in ("signin", "verification", "2"):
-        kind = "signin"
+    error = None
+    codes = []
+    requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
+    kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
+
     if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        platform = "netflix"
+
         if not configured:
             error = "Service is not configured. Please contact support."
+        elif requested_kind not in ("signin", "verification", "2") or "@" not in email or not password:
+            error = "Enter an account and choose a supported lookup."
+        elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
+            error = "Invalid account input."
         else:
-            email = request.form.get("email", "").strip()
-            password = request.form.get("password", "")
-            kind = request.form.get("api_type", "")
-            platform = "netflix"
-            if kind not in ("signin", "verification", "2") or platform != "netflix" or "@" not in email or not password:
-                error = "Enter an account and choose a supported lookup."
-            elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
-                error = "Invalid account input."
-            else:
-                started = time.monotonic()
-                try:
-                    payload = signed_payload(email + "----" + password, (2 if kind == "2" else 1), platform,
-                                             os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
-                    data = query_provider(payload)
-                    if kind != "2":
-                        raw_data = data
-                        data, error = cached_selection(data, kind, email, password, platform)
-                        if error:
-                            message = provider_error_message(raw_data)
-                            if message:
-                                message = redact_diagnostic(message, [
-                                    os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
-                                    email, password,
-                                    payload["sign"]])
-                                error += " Provider message: " + message
-                            data = {"response_structure": response_structure(raw_data)}
-                    if kind == "2":
-                        data, error = household_selection(data)
-                    result = json.dumps(data, ensure_ascii=False, indent=2) if data is not None else ""
-                    for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
-                                  email + "----" + password, password):
-                        result = result.replace(value, "[redacted]")
-                except sqlite3.Error:
-                    error = "The code cache is unavailable. Please try again later."
-                except requests.RequestException:
-                    error = "API connection failed or timed out. No automatic retry was sent."
-                except (ValueError, TypeError, AttributeError):
-                    error = "The API returned an unexpected response."
-                elapsed = round(time.monotonic() - started, 2)
-    codes = []
-    if result and not error:
-        try:
-            parsed = json.loads(result)
-            if isinstance(parsed, list):
-                codes = [entry["code"] for entry in parsed if isinstance(entry, dict) and re.fullmatch(r"[0-9]{4}|[0-9]{6}", str(entry.get("code", "")))]
-        except (ValueError, TypeError):
-            pass
-    return render_template("api_test.html", configured=configured, error=error, codes=codes,
-                           kind=kind, email=request.form.get("email", ""))
+            codes, error = lookup_codes_with_retry(
+                email, password, kind, platform
+            )
+
+    return render_template(
+        "api_test.html",
+        configured=configured,
+        error=error,
+        codes=codes,
+        kind=kind,
+        email=request.form.get("email", "")
+    )
+
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5056")), debug=False)
