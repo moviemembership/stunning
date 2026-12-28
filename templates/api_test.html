@@ -1,8 +1,10 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Get Code | Mantapnet</title>
+{% extends "base.html" %}
+{% block content %}
 <style>
-*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#f1f5f9;font:14px Arial,sans-serif}.page{max-width:1000px;margin:auto;padding:24px 14px 50px}.picker{display:flex;max-width:680px;margin:0 auto 40px;gap:6px;padding:6px;border:1px solid #313847;background:#101726;border-radius:18px}.picker a{flex:1;text-align:center;padding:14px 6px;border-radius:12px;color:#94a3b8;text-decoration:none;font-weight:800}.picker a.active{background:#fff;color:#0e162e}.card{max-width:550px;margin:0 auto;background:#0e162e;border:1px solid #1f2b4a;border-radius:16px;padding:30px;box-shadow:0 8px 25px #0003}h1{text-align:center;color:#ee4d2d;font-size:28px;font-weight:900;margin:0 0 28px}label{display:block;font-weight:700;margin:0 0 10px}input{display:block;width:100%;background:#101827;border:1px solid #263450;border-radius:11px;padding:14px;color:#fff;font:inherit;margin-bottom:24px}button{cursor:pointer;border:0;border-radius:11px;padding:14px;font:700 15px Arial;color:#fff;background:#ee4d2d
-</style></head><body><main class="page">
+#api-code-page,#api-code-page *{box-sizing:border-box}#api-code-page{max-width:1000px;margin:auto;padding:24px 14px 50px}#api-code-page .picker{display:flex;max-width:680px;margin:0 auto 40px;gap:6px;padding:6px;border:1px solid #313847;background:#101726;border-radius:18px}#api-code-page .picker a{flex:1;text-align:center;padding:14px 6px;border-radius:12px;color:#94a3b8;text-decoration:none;font-weight:800}#api-code-page .picker a.active{background:#fff;color:#0e162e}#api-code-page .card{max-width:550px;margin:0 auto;background:#0e162e;border:1px solid #1f2b4a;border-radius:16px;padding:30px;box-shadow:0 8px 25px #0003}#api-code-page h1{text-align:center;color:#ee4d2d;font-size:28px;font-weight:900;margin:0 0 28px}#api-code-page label{display:block;font-weight:700;margin:0 0 10px}#api-code-page input{display:block;width:100%;background:#101827;border:1px solid #263450;border-radius:11px;padding:14px;color:#fff;font:inherit;margin-bottom:24px}#api-code-page button{cursor:pointer;borde
+
+</style>
+<div id="api-code-page" class="page">
 <nav class="picker" aria-label="Code type">
 {% for value,label in [('signin','Sign-In Code'),('verification','Verification Code'),('2','Household Code')] %}
 <a href="?type={{ value }}" class="{{ 'active' if kind == value else '' }}" {% if kind == value %}aria-current="page"{% endif %}>{{ label }}</a>
@@ -21,4 +23,5 @@
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% for code in codes %}<div class="code">{{ code }}</div><button class="copy" type="button" data-copy="{{ code }}">Copy Code</button>{% endfor %}
 <div class="instructions"><b>Instructions:</b><ol><li>Enter the account email and password.</li><li>Send the {{ {'signin':'sign-in','verification':'verification','2':'household'}[kind] }} code email first.</li><li>Click Get Latest Code.</li><li>Please wait around 20–60 seconds.</li></ol></div>
-</section></main><script src="{{ url_for('static',filename='api_code_page.js') }}" defer></script></body></html>
+</section></div><script src="{{ url_for('static',filename='api_code_page.js') }}" defer></script>
+{% endblock %}
