@@ -8,6 +8,7 @@ import string
 import time
 import sqlite3
 import code_cache
+import household_api
 from flask import Flask, render_template, request
 import requests
 
@@ -153,6 +154,22 @@ def select_codes(data, kind):
         return None, "Provider returned an unknown account status."
     return None, "API query succeeded, but no matching %s-digit code was returned." % size
 
+def household_selection(data):
+    if numeric_status(field(data, "code")) != 0:
+        return None, "Provider could not retrieve the household link."
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list) or not rows:
+        return None, household_api.NO_CODE
+    successful = [r for r in rows if numeric_status(field(r, "status")) == 1]
+    if not successful:
+        return None, household_api.NO_CODE
+    if len(successful) != 1:
+        return None, "The provider returned multiple household entries. A single destination is required."
+    code, error = household_api.resolve_link(field(successful[0], "result"))
+    return ([{"code": code, "source": "household page"}], None) if code else (None, error)
+
 def cached_selection(raw_data, kind, email, password, platform):
     # Bind cached entries to the submitted CDK and platform, without storing credentials.
     identity = json.dumps([platform, email.strip().lower(), password], separators=(",", ":"))
@@ -233,6 +250,8 @@ def test_page():
                                     payload["sign"]])
                                 error += " Provider message: " + message
                             data = {"response_structure": response_structure(raw_data)}
+                    if kind == "2":
+                        data, error = household_selection(data)
                     result = json.dumps(data, ensure_ascii=False, indent=2) if data is not None else ""
                     for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
                                   email + "----" + password, password):
