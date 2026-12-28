@@ -6,6 +6,8 @@ import re
 import secrets
 import string
 import time
+import sqlite3
+import code_cache
 from flask import Flask, render_template, request
 import requests
 
@@ -151,6 +153,40 @@ def select_codes(data, kind):
         return None, "Provider returned an unknown account status."
     return None, "API query succeeded, but no matching %s-digit code was returned." % size
 
+def cached_selection(raw_data, kind, email, password, platform):
+    # Bind cached entries to the submitted CDK and platform, without storing credentials.
+    identity = json.dumps([platform, email.strip().lower(), password], separators=(",", ":"))
+    account = hmac.new(os.environ["FOURK_APP_SECRET"].encode(), identity.encode(), hashlib.sha256).hexdigest()
+    direct, original_error = select_codes(raw_data, kind)
+    candidates = {}
+    for option in ("signin", "verification"):
+        found, _ = select_codes(raw_data, option)
+        if found:
+            candidates[option] = found
+    if not candidates:
+        # No cache fallback for invalid CDKs, provider errors or unrecognized payloads.
+        return direct, original_error
+    code_cache.start_cleanup()
+    missing_time = False
+    for option, items in candidates.items():
+        for item in items:
+            try:
+                sent = code_cache.message_time(item["email_time"])
+            except (ValueError, TypeError, OverflowError):
+                missing_time = True
+                continue
+            code_cache.save(account, option, item["code"], sent)
+    found = code_cache.get(account, kind)
+    if found:
+        if direct and any(item["code"] == found["code"] for item in direct):
+            found["source"] = "API"
+        return [found], None
+    if missing_time:
+        return None, "No cached code is available. The API omitted a valid email time, so its code could not be cached safely."
+    if direct:
+        return None, "Code expired. Please send a new one."
+    return None, "No unexpired %s-digit code is stored. Please send a new one." % (4 if kind == "signin" else 6)
+
 @app.after_request
 def private_response(response):
     response.headers["Cache-Control"] = "no-store"
@@ -187,7 +223,7 @@ def test_page():
                     data = query_provider(payload)
                     if kind != "2":
                         raw_data = data
-                        data, error = select_codes(data, kind)
+                        data, error = cached_selection(data, kind, email, password, platform)
                         if error:
                             message = provider_error_message(raw_data)
                             if message:
@@ -201,6 +237,8 @@ def test_page():
                     for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
                                   email + "----" + password, password):
                         result = result.replace(value, "[redacted]")
+                except sqlite3.Error:
+                    error = "The code cache is unavailable. Please try again later."
                 except requests.RequestException:
                     error = "API connection failed or timed out. No automatic retry was sent."
                 except (ValueError, TypeError, AttributeError):
