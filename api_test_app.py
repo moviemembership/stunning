@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -209,7 +210,17 @@ def private_response(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    nonce = secrets.token_urlsafe(24)
+    if response.mimetype == "text/html":
+        html = response.get_data(as_text=True)
+        html = re.sub(r"<script(?=[\s>])", '<script nonce="' + nonce + '"', html)
+        response.set_data(html)
+    handlers = ("toggleMenu()", "closePopup()")
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(h.encode()).digest()).decode() + "'" for h in handlers)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'nonce-" + nonce + "' 'unsafe-hashes' " + hashes +
+        "; img-src 'self' https://raw.githubusercontent.com data:; style-src 'self' 'unsafe-inline'; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     return response
 
 @app.route("/", methods=["GET", "POST"])
