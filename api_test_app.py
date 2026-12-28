@@ -53,6 +53,29 @@ def numeric_status(value):
         return int(value.strip())
     return None
 
+def response_structure(value, depth=0):
+    """Show schema only. Suppress arbitrary keys that might contain account data."""
+    if depth >= 6:
+        return type(value).__name__
+    if isinstance(value, dict):
+        known = {"code", "result", "list", "data", "status", "message", "msg",
+                 "email", "email_time", "pt", "count", "total", "items", "rows"}
+        return {
+            (str(k) if str(k).lower() in known else "field_%d" % i):
+            response_structure(v, depth + 1)
+            for i, (k, v) in enumerate(list(value.items())[:20])
+        }
+    if isinstance(value, list):
+        return {"type": "list", "sample_shapes": [response_structure(v, depth + 1) for v in value[:2]]}
+    if isinstance(value, str):
+        try:
+            nested = json.loads(value)
+            if isinstance(nested, (dict, list)):
+                return {"type": "JSON string", "structure": response_structure(nested, depth + 1)}
+        except (ValueError, TypeError):
+            pass
+    return type(value).__name__
+
 def select_codes(data, kind):
     size = 4 if kind == "signin" else 6
     if not isinstance(data, dict):
@@ -117,7 +140,10 @@ def test_page():
                                              os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
                     data = query_provider(payload)
                     if kind != "2":
+                        raw_data = data
                         data, error = select_codes(data, kind)
+                        if error:
+                            data = {"response_structure": response_structure(raw_data)}
                     result = json.dumps(data, ensure_ascii=False, indent=2) if data is not None else ""
                     for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
                                   email + "----" + password, password):
