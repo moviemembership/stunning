@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import string
 import time
@@ -34,6 +35,27 @@ def query_provider(payload):
                 raise ValueError("Provider response exceeded the size limit.")
         return json.loads(data)
 
+def select_codes(data, kind):
+    size = 4 if kind == "signin" else 6
+    if not isinstance(data, dict) or str(data.get("Code")) != "0":
+        return None, "Provider could not retrieve codes."
+    rows = data.get("Result", {}).get("list", [])
+    selected = []
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("Status", row.get("status"))) != "1":
+            continue
+        value = row.get("result")
+        if not isinstance(value, (str, int)):
+            continue
+        text = str(value).strip()
+        if re.fullmatch(r"[0-9]{%d}" % size, text):
+            codes = {text}
+        else:
+            codes = set(re.findall(r"code\s*(?:is\s*)?[:：-]?\s*([0-9]{%d})(?![0-9])" % size, text, re.I))
+        if len(codes) == 1:
+            selected.append({"code": codes.pop(), "email_time": row.get("email_time")})
+    return (selected, None) if selected else (None, "No matching %s-digit code found. Please send a new code." % size)
+
 @app.after_request
 def private_response(response):
     response.headers["Cache-Control"] = "no-store"
@@ -47,6 +69,7 @@ def private_response(response):
 def test_page():
     configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET", "API_TEST_ACCESS_KEY"))
     error = result = elapsed = None
+    kind = request.form.get("api_type", "signin")
     if request.method == "POST":
         if not configured:
             error = "Configure the three server environment variables before testing."
@@ -57,27 +80,29 @@ def test_page():
             password = request.form.get("password", "")
             kind = request.form.get("api_type", "")
             platform = request.form.get("platform", "")
-            if kind not in ("1", "2") or platform not in ("netflix", "disney") or "@" not in email or not password:
+            if kind not in ("signin", "verification", "2") or platform not in ("netflix", "disney") or "@" not in email or not password:
                 error = "Enter an account and choose a supported lookup."
             elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
                 error = "Invalid account input."
             else:
                 started = time.monotonic()
                 try:
-                    payload = signed_payload(email + "----" + password, int(kind), platform,
+                    payload = signed_payload(email + "----" + password, (2 if kind == "2" else 1), platform,
                                              os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
                     data = query_provider(payload)
-                    # Display escaped JSON for schema inspection. Never render returned HTML or follow links.
-                    result = json.dumps(data, ensure_ascii=False, indent=2)
+                    if kind != "2":
+                        data, error = select_codes(data, kind)
+                    result = json.dumps(data, ensure_ascii=False, indent=2) if data is not None else ""
                     for value in (os.environ["FOURK_APP_SECRET"], os.environ["FOURK_APP_KEY"],
                                   email + "----" + password, password):
                         result = result.replace(value, "[redacted]")
                 except requests.RequestException:
                     error = "API connection failed or timed out. No automatic retry was sent."
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, AttributeError):
                     error = "The API returned an unexpected response."
                 elapsed = round(time.monotonic() - started, 2)
-    return render_template("api_test.html", configured=configured, error=error, result=result, elapsed=elapsed)
+    return render_template("api_test.html", configured=configured, error=error, result=result, elapsed=elapsed, kind=kind)
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5056")), debug=False)
+
