@@ -11,11 +11,11 @@
 <label for="email">Account email</label><input id="email" name="email" type="email" required maxlength="254">
 <label for="password">Account password / CDK password</label><input id="password" name="password" type="password" required autocomplete="off">
 <label for="platform">Platform</label><select id="platform" name="platform"><option value="netflix">Netflix</option><option value="disney">Disney</option></select>
-<label for="kind">Lookup</label><select id="kind" name="api_type"><option value="signin" {% if kind == 'signin' %}selected{% endif %}>Sign-in code - 4 digits</option><option value="verification" {% if kind == 'verification' %}selected{% endif %}>Verification code - 6 digits</option><option value="2" {% if kind == '2' %}selected{% endif %}>Temporary household link</option></select>
+<label for="kind">Lookup</label><select id="kind" name="api_type"><option value="signin" {% if kind == 'signin' %}selected{% endif %}>Sign-in code - 4 digits</option><option value="verification" {% if kind == 'verification' %}selected{% endif %}>Verification code - 6 digits</option><option value="2" {% if kind == '2' %}selected{% endif %}>Household code</option></select>
 <button type="submit" {% if not configured %}disabled{% endif %}>Run API test</button>
 <p><small>A request can take up to about a minute. Submit once and wait for the result.</small></p>
 </form>
 {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
 {% if elapsed is not none %}<p>Request time &middot; {{ elapsed }} seconds</p>{% endif %}
-{% if result %}<h2>{% if error %}Response structure{% elif kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Provider response{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
+{% if result %}<h2>{% if error %}Response structure{% elif kind == 'signin' %}Sign-in code{% elif kind == 'verification' %}Verification code{% else %}Household code{% endif %}</h2><pre>{{ result }}</pre>{% endif %}
 </section></main></body></html>
