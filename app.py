@@ -254,8 +254,8 @@ def household_resolve_link(value):
 # ---------------- SHARED FOURK CODE API / API TEST ROUTE ----------------
 FOURK_API_URL = "https://yzm.4knaifei.cn/index/api"
 
-MAX_LOOKUP_ATTEMPTS = 2
-LOOKUP_RETRY_DELAY_SECONDS = 5.1
+MAX_LOOKUP_ATTEMPTS = 3
+LOOKUP_RETRY_DELAY_SECONDS = 2.5
 
 
 class ProviderHTTPError(ValueError):
@@ -1094,34 +1094,6 @@ INCORRECT_ACCOUNT_ERROR = (
 )
 
 
-def resolve_account_password(account_email, account_password):
-    """
-    Resolve the real account password.
-
-    When the submitted password is qwe222, read the matching password
-    from password.txt.
-    """
-    account_email = (account_email or "").strip()
-    real_password = (account_password or "").strip()
-
-    if real_password != "qwe222":
-        return real_password, None
-
-    try:
-        with open("password.txt", "r", encoding="utf-8") as file:
-            for line in file:
-                parts = re.split(r"\s+", line.strip())
-
-                if (
-                    len(parts) >= 2
-                    and parts[0].lower() == account_email.lower()
-                ):
-                    return parts[1], None
-
-        return None, "Email not updated. Please ask admin to update."
-
-    except Exception as exc:
-        return None, f"Unable to read password.txt: {str(exc)}"
 
 
 def text_has_expired_cdk(text):
@@ -1921,12 +1893,9 @@ async def _get_auto_sign_in_code_async(
     account_email = (account_email or "").strip()
     account_password = (account_password or "").strip()
 
-    real_password, password_error = resolve_account_password(
-        account_email,
-        account_password,
-    )
-    if password_error:
-        return None, password_error
+    if not account_password:
+        return None, "Please enter both email and password."
+    real_password = account_password
 
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
@@ -2586,12 +2555,9 @@ async def _get_verification_code_async(
     account_email = (account_email or "").strip()
     account_password = (account_password or "").strip()
 
-    real_password, password_error = resolve_account_password(
-        account_email,
-        account_password,
-    )
-    if password_error:
-        return None, password_error
+    if not account_password:
+        return None, "Please enter both email and password."
+    real_password = account_password
 
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
@@ -3087,9 +3053,10 @@ def debug_image(name):
     except Exception as e:
         return f"Debug image not found: {str(e)}"
 
-@app.route('/test/<path:filename>')
+@app.route('/test/<path:filename>')  # Compatibility for old bookmarks and cached pages.
+@app.route('/images/<path:filename>')
 def static_files(filename):
-    response = send_from_directory('test', filename, max_age=86400)
+    response = send_from_directory('images', filename, max_age=86400)
     if re.fullmatch(r'[\w-]+-[a-f0-9]{12}\.(webp|png)', filename):
         response.cache_control.max_age = 31536000
         response.cache_control.immutable = True
@@ -3204,10 +3171,7 @@ def get_provider_code(address, password, kind):
     else:
         if not password:
             return None, "Please enter both email and password."
-        real_password, password_error = resolve_account_password(address, password)
-        if password_error:
-            return None, password_error
-        cdk_password = build_cdk_password(address, real_password)
+        cdk_password = build_cdk_password(address, password)
         codes, error = lookup_codes_with_retry(address, cdk_password, kind, "netflix")
     return (codes[0], None) if codes else (None, error)
 
