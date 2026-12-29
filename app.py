@@ -211,7 +211,7 @@ def household_read_code(html):
     numbers = labeled or {p for p in page.parts if re.fullmatch(r"[0-9]{4}",p)}
     if len(numbers) == 1:
         return numbers.pop(), None
-    return None, "The household page did not provide a readable code. It may require JavaScript."
+    return None, HOUSEHOLD_NO_CODE
 
 def household_resolve_link(value):
     if not isinstance(value,str):
@@ -687,7 +687,7 @@ def private_response(response):
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     return response
 
-def lookup_test_household(email, password):
+def lookup_household_with_password(email, password):
     kind, platform = "2", "netflix"
     """Make at most three fresh attempts, stopping after a valid code."""
     if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
@@ -779,10 +779,150 @@ def lookup_test_household(email, password):
 
     return [], final_error
 
+def lookup_test_household_with_expiry(email, password):
+    kind, platform = "2", "netflix"
+    """Make at most three fresh attempts, stopping after a valid code."""
+    if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
+        return [], "Service is not configured. Please contact support."
+    # Household API type 2 takes the email alone, unlike sign-in/verification.
+    if (kind not in ("signin", "verification", "2") or "@" not in email
+            or not password or len(email) > 254 or len(password) > 1024
+            or any(c in email + password for c in "\r\n")):
+        return [], "Invalid account input."
+
+    final_error = no_code_found_message(kind)
+
+    for attempt in range(1, MAX_LOOKUP_ATTEMPTS + 1):
+        try:
+            # Each attempt needs its own fresh timestamp, nonce and signature.
+            payload = signed_payload(
+                email + "----" + password,
+                2 if kind == "2" else 1,
+                platform,
+                os.environ["FOURK_APP_KEY"],
+                os.environ["FOURK_APP_SECRET"]
+            )
+            raw_data = query_provider(payload)
+            age = test_household_age(raw_data)
+            if age == "expired":
+                return [], "No code was found. Please send a new email."
+            if age == "unknown":
+                return [], "No readable email or link timestamp. Expiry could not be determined. Use Check API response only to inspect."
+
+            if kind == "2":
+                data, error = household_selection(raw_data)
+            else:
+                data, error = select_fresh_and_cache(
+                    raw_data, kind, email, password, platform
+                )
+
+            codes = valid_lookup_codes(data, kind)
+            if not error and codes:
+                return codes, None
+
+            final_error = error or (
+                no_code_found_message(kind)
+                if kind in ("signin", "verification")
+                else "No valid 4-digit code was returned."
+            )
+
+            if permanent_provider_error(raw_data):
+                return [], final_error
+
+            # Don't automatically retry a denied or ambiguous household URL.
+            # The existing resolver may also use this general error for HTTP 429.
+            if kind == "2" and any(
+                text in final_error.lower()
+                for text in (
+                    "domain is unsupported",
+                    "multiple household entries",
+                    "unsupported household link",
+                    "did not return one identifiable household link",
+                    "response is too large",
+                    "redirected too many times",
+                    "temporarily unavailable"
+                )
+            ):
+                return [], final_error
+
+        except ProviderHTTPError as exc:
+            final_error = "The API is currently unavailable. Please try again."
+            if exc.status_code == 429:
+                return [], "Too many requests. Please wait before trying again."
+            if exc.status_code not in (408,) and not 500 <= exc.status_code < 600:
+                return [], "The provider rejected the request. Please check your account details."
+
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+        except requests.RequestException:
+            final_error = "API connection failed or timed out."
+
+        except (ValueError, TypeError, AttributeError):
+            final_error = "The API returned an unexpected response."
+
+        if attempt < MAX_LOOKUP_ATTEMPTS:
+            time.sleep(LOOKUP_RETRY_DELAY_SECONDS)
+
+    # Only an exhausted retry sequence reaches this point. Explicit account,
+    # authorization and rate-limit failures above return without cache fallback.
+    if kind in ("signin", "verification"):
+        try:
+            cached_codes = final_cached_code(email, password, kind, platform)
+            if cached_codes:
+                return cached_codes, None
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+    return [], final_error
+
+def test_household_age(data, now=None):
+    """Returns expired, fresh or unknown without opening a link."""
+    from urllib.parse import urlsplit, parse_qs
+    import html
+    import math
+    now = time.time() if now is None else now
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list):
+        return "unknown"
+    rows = [r for r in rows if numeric_status(field(r, "status")) == 1]
+    if len(rows) != 1:
+        return "unknown"
+    row = rows[0]
+    raw = field(row, "email_time")
+    if raw is None or raw == "":
+        value = field(row, "result")
+        if not isinstance(value, str):
+            return "unknown"
+        links = re.findall(r"https://[^\s<>\"']+", html.unescape(value))
+        if len(links) != 1:
+            return "unknown"
+        query = parse_qs(urlsplit(links[0]).query)
+        values = [v for k, vals in query.items() if k.lower() in
+                  ("issued_at", "created_at", "timestamp") for v in vals]
+        if len(values) != 1:
+            return "unknown"
+        raw = values[0]
+    try:
+        stamp = api_cache_message_time(raw)
+        if not math.isfinite(stamp) or stamp <= 0 or stamp > now:
+            return "unknown"
+        return "expired" if now - stamp > 900 else "fresh"
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return "unknown"
+
 def inspect_household_response(email, password):
     try:
         payload = signed_payload(email + "----" + password, 2, "netflix", os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
-        return household_response_summary(query_provider(payload))
+        data = query_provider(payload)
+        age = test_household_age(data)
+        if age == "expired":
+            return "No code was found. The email or link timestamp is over 15 minutes old. Please send a new email."
+        note = ("Timestamp is within 15 minutes." if age == "fresh" else
+                "No readable issuance timestamp. Expiry could not be determined.")
+        return household_response_summary(data) + " " + note
     except (requests.RequestException, ProviderHTTPError, ValueError, TypeError, AttributeError):
         return "Unable to read the API response. Link status unknown."
 
@@ -819,7 +959,7 @@ def test_page():
             if inspect_only:
                 report = inspect_household_response(email, password)
             elif kind == "2":
-                codes, error = lookup_test_household(email, password)
+                codes, error = lookup_test_household_with_expiry(email, password)
             else:
                 codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
@@ -3306,8 +3446,10 @@ def private_profile_checkout():
 def get_provider_code(address, password, kind):
     """Shared customer-facing API lookup; preserve existing password/CDK rules."""
     if kind == "household":
-        # Household codes use email only; do not resolve or transmit a password.
-        codes, error = lookup_codes_with_retry(address, "", "2", "netflix")
+        if not password:
+            return None, "Please enter both email and password."
+        cdk_password = build_cdk_password(address, password)
+        codes, error = lookup_household_with_password(address, cdk_password)
     else:
         if not password:
             return None, "Please enter both email and password."
@@ -3367,13 +3509,15 @@ def get_code():
     if request.method == "POST":
         selected = request.form.get("code_type", "signin")
         email_value = (request.form.get("email") or "").strip()
-        password_value = "" if selected == "household" else (request.form.get("password") or "").strip()
+        password_value = (request.form.get("password") or "").strip()
 
         if selected not in valid_types:
             selected = "signin"
             error = "Invalid code type."
         elif "@" not in email_value:
             error = "Please enter the account email."
+        elif selected == "household" and not password_value:
+            error = "Please enter both email and password."
         elif (len(email_value) > 254 or len(password_value) > 1024
               or any(c in email_value + password_value for c in "\r\n")):
             error = "Invalid account input."
