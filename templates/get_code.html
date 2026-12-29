@@ -323,4 +323,48 @@ function wrongCode(button){
 }
 </script>
 
+<script>
+
+document.addEventListener("click", async function(event){
+  const button = event.target.closest("[data-code-action]");
+  if(!button) return;
+  const card = button.closest(".outlook-card");
+  if(!card) return;
+  event.preventDefault();
+  const action = button.dataset.codeAction;
+  if(action === "retry"){
+    const form = card.querySelector(".code-form");
+    if(!form) return;
+    const submit = form.querySelector('button[type="submit"]');
+    if(submit && submit.disabled) return;
+    form.requestSubmit();
+    return;
+  }
+  if(action !== "copy") return;
+  const codeElement = card.querySelector(".code-value, .code-box");
+  const value = codeElement ? codeElement.textContent.trim().replace(/\s+/g, "") : "";
+  if(!value) return;
+  let copied = false;
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(value);
+      copied = true;
+    }
+  }catch(error){}
+  if(!copied){
+    const field = document.createElement("textarea");
+    field.value = value;
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    document.body.appendChild(field);
+    field.select();
+    try{ copied = document.execCommand("copy"); }catch(error){}
+    field.remove();
+    button.focus();
+  }
+  button.textContent = copied ? "Copied!" : "Select and copy the code above";
+  window.setTimeout(function(){ button.textContent = "Copy Code"; }, 2500);
+});
+
+</script>
 {% endblock %}
