@@ -687,9 +687,101 @@ def private_response(response):
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     return response
 
-def inspect_household_response(email):
+def lookup_test_household(email, password):
+    kind, platform = "2", "netflix"
+    """Make at most three fresh attempts, stopping after a valid code."""
+    if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
+        return [], "Service is not configured. Please contact support."
+    # Household API type 2 takes the email alone, unlike sign-in/verification.
+    if (kind not in ("signin", "verification", "2") or "@" not in email
+            or not password or len(email) > 254 or len(password) > 1024
+            or any(c in email + password for c in "\r\n")):
+        return [], "Invalid account input."
+
+    final_error = no_code_found_message(kind)
+
+    for attempt in range(1, MAX_LOOKUP_ATTEMPTS + 1):
+        try:
+            # Each attempt needs its own fresh timestamp, nonce and signature.
+            payload = signed_payload(
+                email + "----" + password,
+                2 if kind == "2" else 1,
+                platform,
+                os.environ["FOURK_APP_KEY"],
+                os.environ["FOURK_APP_SECRET"]
+            )
+            raw_data = query_provider(payload)
+
+            if kind == "2":
+                data, error = household_selection(raw_data)
+            else:
+                data, error = select_fresh_and_cache(
+                    raw_data, kind, email, password, platform
+                )
+
+            codes = valid_lookup_codes(data, kind)
+            if not error and codes:
+                return codes, None
+
+            final_error = error or (
+                no_code_found_message(kind)
+                if kind in ("signin", "verification")
+                else "No valid 4-digit code was returned."
+            )
+
+            if permanent_provider_error(raw_data):
+                return [], final_error
+
+            # Don't automatically retry a denied or ambiguous household URL.
+            # The existing resolver may also use this general error for HTTP 429.
+            if kind == "2" and any(
+                text in final_error.lower()
+                for text in (
+                    "domain is unsupported",
+                    "multiple household entries",
+                    "unsupported household link",
+                    "did not return one identifiable household link",
+                    "response is too large",
+                    "redirected too many times",
+                    "temporarily unavailable"
+                )
+            ):
+                return [], final_error
+
+        except ProviderHTTPError as exc:
+            final_error = "The API is currently unavailable. Please try again."
+            if exc.status_code == 429:
+                return [], "Too many requests. Please wait before trying again."
+            if exc.status_code not in (408,) and not 500 <= exc.status_code < 600:
+                return [], "The provider rejected the request. Please check your account details."
+
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+        except requests.RequestException:
+            final_error = "API connection failed or timed out."
+
+        except (ValueError, TypeError, AttributeError):
+            final_error = "The API returned an unexpected response."
+
+        if attempt < MAX_LOOKUP_ATTEMPTS:
+            time.sleep(LOOKUP_RETRY_DELAY_SECONDS)
+
+    # Only an exhausted retry sequence reaches this point. Explicit account,
+    # authorization and rate-limit failures above return without cache fallback.
+    if kind in ("signin", "verification"):
+        try:
+            cached_codes = final_cached_code(email, password, kind, platform)
+            if cached_codes:
+                return cached_codes, None
+        except sqlite3.Error:
+            return [], "The code cache is unavailable. Please try again later."
+
+    return [], final_error
+
+def inspect_household_response(email, password):
     try:
-        payload = signed_payload(email, 2, "netflix", os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
+        payload = signed_payload(email + "----" + password, 2, "netflix", os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
         return household_response_summary(query_provider(payload))
     except (requests.RequestException, ProviderHTTPError, ValueError, TypeError, AttributeError):
         return "Unable to read the API response. Link status unknown."
@@ -712,20 +804,22 @@ def test_page():
 
     if request.method == "POST":
         email = request.form.get("email", "").strip()
-        password = "" if kind == "2" else request.form.get("password", "")
+        password = request.form.get("password", "")
         platform = "netflix"
 
         if not configured:
             error = "Service is not configured. Please contact support."
         elif (requested_kind not in ("signin", "verification", "2")
-              or "@" not in email or (kind != "2" and not password)):
+              or "@" not in email or not password):
             error = "Enter an account and choose a supported lookup."
         elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
             error = "Invalid account input."
         else:
             inspect_only = kind == "2" and request.form.get("inspect_only") == "yes"
             if inspect_only:
-                report = inspect_household_response(email)
+                report = inspect_household_response(email, password)
+            elif kind == "2":
+                codes, error = lookup_test_household(email, password)
             else:
                 codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
