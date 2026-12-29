@@ -46,18 +46,18 @@
     {% endif %}
 
     {% if selected == "verification" and code %}
-      <div class="code-box" id="codeValue">{{ code }}</div>
+      <div class="code-box code-value" id="codeValue">{{ code }}</div>
     
       <p class="success-text">
         Please use the latest verification code.
       </p>
     
       <div class="code-actions">
-        <button class="copy-btn" type="button" onclick="copyCode()">
+        <button class="copy-btn" type="button" data-code-action="copy">
           Copy Code
         </button>
     
-        <button class="wrong-btn" type="button" onclick="wrongCode()">
+        <button class="wrong-btn" type="button" data-code-action="retry">
           Wrong Code
         </button>
       </div>
