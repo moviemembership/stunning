@@ -538,6 +538,35 @@ def permanent_provider_error(raw_data):
         return False
 
 
+def household_response_summary(data):
+    status = numeric_status(field(data, "code"))
+    if status is None:
+        return "Unexpected response. No API status."
+    if status != 0:
+        return "The provider reported an API error."
+    rows = field(field(data, "result"), "list")
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    if not isinstance(rows, list):
+        return "API success. Unexpected account list format."
+    if not rows:
+        return "API success. No account entries returned."
+    notes = []
+    for row in rows[:5]:
+        state = numeric_status(field(row, "status"))
+        label = {1: "1 (data)", 0: "0 (no data)", -1: "-1 (account or CDK error)"}.get(state, "unknown")
+        value = field(row, "result")
+        if value is None or value == "":
+            detail = "No result value."
+        elif not isinstance(value, str):
+            detail = "Unexpected result type. Link presence unknown."
+        elif re.search(r"https?://[^/\s<>]+", value, re.I):
+            detail = "Link detected in the result. It was not opened."
+        else:
+            detail = "Text returned without a recognizable HTTP link."
+        notes.append("Account status " + label + ". " + detail)
+    return "API success. " + " ".join(notes)
+
 def lookup_codes_with_retry(email, password, kind, platform):
     """Make at most three fresh attempts, stopping after a valid code."""
     if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
@@ -658,11 +687,26 @@ def private_response(response):
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     return response
 
+def inspect_household_response(email):
+    try:
+        payload = signed_payload(email, 2, "netflix", os.environ["FOURK_APP_KEY"], os.environ["FOURK_APP_SECRET"])
+        return household_response_summary(query_provider(payload))
+    except (requests.RequestException, ProviderHTTPError, ValueError, TypeError, AttributeError):
+        return "Unable to read the API response. Link status unknown."
+
 @app.route("/api-test", methods=["GET", "POST"], strict_slashes=False)
 def test_page():
+    key = os.getenv("API_TEST_ACCESS_KEY", "")
+    if not key.strip():
+        return "Not found", 404
+    auth = request.authorization
+    if (not auth or auth.type != "basic" or auth.username != "admin"
+            or not secrets.compare_digest((auth.password or "").encode(), key.encode())):
+        return "Admin access required", 401, {"WWW-Authenticate": 'Basic realm="Mantapnet diagnostics"'}
     configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
     error = None
     codes = []
+    report = None
     requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
     kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
 
@@ -679,12 +723,14 @@ def test_page():
         elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
             error = "Invalid account input."
         else:
-            codes, error = lookup_codes_with_retry(
-                email, password, kind, platform
-            )
+            inspect_only = kind == "2" and request.form.get("inspect_only") == "yes"
+            if inspect_only:
+                report = inspect_household_response(email)
+            else:
+                codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
     return render_template(
-        "api_test.html",
+        "api_test.html", report=report,
         configured=configured,
         error=error,
         codes=codes,
