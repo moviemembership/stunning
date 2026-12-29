@@ -29,11 +29,18 @@
                  placeholder="example@hotmail.com" value="{{ email or '' }}"
                  autocomplete="username" required maxlength="254">
 
+          {% if kind == "2" %}
+          <label style="display:flex;align-items:center;gap:8px;margin:16px 0">
+            <input type="checkbox" style="width:auto;margin:0" name="inspect_only" value="yes" {% if report %}checked{% endif %}>
+            Check API response only (do not open links)
+          </label>
+          {% else %}
           <label for="password" class="outlook-label">Account Password:</label>
           <input id="password" class="outlook-input" type="password" name="password"
                  placeholder="Enter account password"
                  autocomplete="current-password" required maxlength="1024">
 
+          {% endif %}
           <button id="submit-code" class="outlook-btn submit-btn" type="submit"
                   {% if not configured %}disabled{% endif %}>
             Get Latest Code
@@ -44,7 +51,12 @@
           </div>
         </form>
 
-        {% if email %}
+        {% if report %}
+          <div role="status" style="padding:16px;margin-top:16px;border:1px solid #31546d;border-radius:12px;color:#c4eaff">
+            <strong>API response</strong><p>{{ report }}</p>
+          </div>
+        {% endif %}
+        {% if email and not report %}
           <div class="email-box">Entered email: {{ email }}</div>
         {% endif %}
 
