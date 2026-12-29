@@ -784,7 +784,11 @@ def lookup_household_with_expiry(email, password):
     """Make at most three fresh attempts, stopping after a valid code."""
     if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
         return [], "Service is not configured. Please contact support."
-    # Household API type 2 takes the email alone, unlike sign-in/verification.
+    try:
+        validate_email(email, check_deliverability=False)
+    except EmailNotValidError:
+        return [], "Please enter a complete, valid email address."
+
     if (kind not in ("signin", "verification", "2") or "@" not in email
             or not password or len(email) > 254 or len(password) > 1024
             or any(c in email + password for c in "\r\n")):
@@ -803,11 +807,28 @@ def lookup_household_with_expiry(email, password):
                 os.environ["FOURK_APP_SECRET"]
             )
             raw_data = query_provider(payload)
+            provider_status = numeric_status(field(raw_data, "code"))
+            if provider_status is None:
+                return [], "Unexpected provider response. Please try again later."
+            if provider_status != 0:
+                return [], "The provider could not process the request. Please try again later."
+            rows = field(field(raw_data, "result"), "list")
+            if isinstance(rows, dict):
+                rows = list(rows.values())
+            if not isinstance(rows, list):
+                return [], "Unexpected provider response. Please try again later."
+            statuses = [numeric_status(field(row, "status")) for row in rows]
+            if -1 in statuses:
+                return [], "Please check your email and password. The provider could not find a matching account or email."
+            if not rows or (0 in statuses and 1 not in statuses):
+                return [], "No code received. Please make sure you have already sent the household email."
+            if 1 not in statuses:
+                return [], "Unexpected account status. Please try again later."
             age = test_household_age(raw_data)
             if age == "expired":
                 return [], "No code was found. Please send a new email."
             if age == "unknown":
-                return [], "No code was found. Please make sure you have already sent a new household email."
+                return [], "The email timestamp could not be verified. Please send a new household email and try again."
 
             if kind == "2":
                 data, error = household_selection(raw_data)
