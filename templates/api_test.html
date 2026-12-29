@@ -34,13 +34,12 @@
             <input type="checkbox" style="width:auto;margin:0" name="inspect_only" value="yes" {% if report %}checked{% endif %}>
             Check API response only (do not open links)
           </label>
-          {% else %}
+          {% endif %}
           <label for="password" class="outlook-label">Account Password:</label>
           <input id="password" class="outlook-input" type="password" name="password"
                  placeholder="Enter account password"
                  autocomplete="current-password" required maxlength="1024">
 
-          {% endif %}
           <button id="submit-code" class="outlook-btn submit-btn" type="submit"
                   {% if not configured %}disabled{% endif %}>
             Get Latest Code
