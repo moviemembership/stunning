@@ -198,6 +198,28 @@ document.addEventListener("DOMContentLoaded", function(){
   const panels =
     document.querySelectorAll("[data-code-panel]");
 
+  function syncAccountFields(sourcePanel){
+    if(!sourcePanel) return;
+    ["email", "password"].forEach(function(name){
+      const source = sourcePanel.querySelector('input[name="' + name + '"]');
+      if(!source) return;
+      panels.forEach(function(panel){
+        const target = panel.querySelector('input[name="' + name + '"]');
+        if(target && target !== source) target.value = source.value;
+      });
+    });
+  }
+
+  panels.forEach(function(panel){
+    ["input", "change"].forEach(function(eventName){
+      panel.addEventListener(eventName, function(event){
+        if(event.target.matches('input[name="email"], input[name="password"]')){
+          syncAccountFields(panel);
+        }
+      });
+    });
+  });
+
   function showCodePanel(type, updateUrl = true){
 
     pickerButtons.forEach(function(button){
@@ -233,6 +255,7 @@ document.addEventListener("DOMContentLoaded", function(){
 
   pickerButtons.forEach(function(button){
     button.addEventListener("click", function(){
+      syncAccountFields(document.querySelector("[data-code-panel].active"));
       showCodePanel(this.dataset.codeType);
     });
   });
