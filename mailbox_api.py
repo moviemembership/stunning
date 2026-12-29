@@ -80,14 +80,26 @@ def extract(payload, kind, now=None):
     for tag in soup(["script", "style"]):
         tag.decompose()
     text = soup.get_text(" ", strip=True)
-    # Prefer a number explicitly labeled as a code. Avoid dates and unrelated numbers.
-    candidates = re.findall(r"\bcode\b\s*(?:is\s*)?[:：-]?\s*(\d{4,8})\b", text, re.I)
+    size = 4 if kind == "signin" else 6
+    # Match a full code, including spaces between digits, beside its label.
+    digits = r"([0-9](?:[\s\u200b]*[0-9]){%d})(?![\s\u200b]*[0-9])" % (size - 1)
+    labels = (r"(?:enter\s+this\s+code\s+to\s+sign\s+in|your\s+sign[ -]?in\s+code|code)"
+              if kind == "signin" else
+              r"(?:your\s+verification\s+code|verification\s+code|code)")
+    matches = re.findall(labels + r"\s*(?:is\s*)?[:：-]?\s*" + digits, text, re.I)
+    candidates = {re.sub(r"[^0-9]", "", value) for value in matches}
     if not candidates:
-        candidates = re.findall(r"(?<!\w)\d{4,8}(?!\w)", text)
-    candidates = set(candidates)
+        # Only whole HTML text blocks can be fallback codes. Do not scan phone/address text.
+        for block in soup.find_all(["p", "div", "td", "span", "strong", "b", "h1", "h2"]):
+            value = block.get_text(" ", strip=True)
+            if re.fullmatch(r"[0-9\s\u200b]+", value):
+                normalized = re.sub(r"[^0-9]", "", value)
+                if len(normalized) == size:
+                    candidates.add(normalized)
     if len(candidates) != 1:
         return None, "Could not identify a unique code in the newest matching email."
     return candidates.pop(), None
+
 
 def retrieve(address, password, kind, fallback):
     try:
