@@ -22,6 +22,11 @@
         value="{{ email or '' }}"
         required>
 
+      <label class="outlook-label" for="household-password">Account Password:</label>
+      <input id="household-password" class="outlook-input" type="password"
+             name="password" placeholder="Enter account password"
+             value="{{ password or '' }}" autocomplete="current-password" maxlength="1024" required>
+
       <button class="outlook-btn submit-btn" type="submit">
         Get Household Code
       </button>
@@ -90,7 +95,7 @@
       <b>Instructions:</b>
 
       <ol>
-        <li>Enter the Outlook or Hotmail email.</li>
+        <li>Enter the account email and password.</li>
         <li>Request the household code from Netflix first.</li>
         <li>Click Get Household Code.</li>
         <li>Please wait around 30–60 seconds.</li>
