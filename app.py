@@ -779,7 +779,7 @@ def lookup_household_with_password(email, password):
 
     return [], final_error
 
-def lookup_test_household_with_expiry(email, password):
+def lookup_household_with_expiry(email, password):
     kind, platform = "2", "netflix"
     """Make at most three fresh attempts, stopping after a valid code."""
     if not all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET")):
@@ -807,7 +807,7 @@ def lookup_test_household_with_expiry(email, password):
             if age == "expired":
                 return [], "No code was found. Please send a new email."
             if age == "unknown":
-                return [], "No readable email or link timestamp. Expiry could not be determined. Use Check API response only to inspect."
+                return [], "No code was found. Please make sure you have already sent a new household email."
 
             if kind == "2":
                 data, error = household_selection(raw_data)
@@ -959,7 +959,7 @@ def test_page():
             if inspect_only:
                 report = inspect_household_response(email, password)
             elif kind == "2":
-                codes, error = lookup_test_household_with_expiry(email, password)
+                codes, error = lookup_household_with_expiry(email, password)
             else:
                 codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
@@ -3449,7 +3449,7 @@ def get_provider_code(address, password, kind):
         if not password:
             return None, "Please enter both email and password."
         cdk_password = build_cdk_password(address, password)
-        codes, error = lookup_household_with_password(address, cdk_password)
+        codes, error = lookup_household_with_expiry(address, cdk_password)
     else:
         if not password:
             return None, "Please enter both email and password."
