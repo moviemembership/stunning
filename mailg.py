@@ -155,7 +155,7 @@ def _fetch_once(base, token, address, password, kind):
     try:
         with requests.post(
             base + "/api/mailbox/messages",
-            params={"num": "20"},
+            params={"num": "20", "email": address},
             headers={"Authorization": "Bearer " + token},
             json={"email": address, "password": password},
             timeout=(5, 30),
