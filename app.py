@@ -6,7 +6,7 @@ from playwright.async_api import async_playwright
 import asyncio
 import re
 from datetime import datetime, timedelta, timezone, UTC
-from flask import Flask, request, render_template, redirect, session, jsonify, send_from_directory, send_file
+from flask import Flask, request, render_template, redirect, session, jsonify, send_from_directory, send_file, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 from email_validator import validate_email, EmailNotValidError
 import smtplib, ssl, secrets, time
@@ -993,14 +993,17 @@ def test_page():
                 code, error = mailg.retrieve(email, password, kind, None)
                 codes = [code] if code else []
 
-    return render_template(
+    response = make_response(render_template(
         "api_test.html", report=report,
         configured=configured,
         error=error,
         codes=codes,
         kind=kind,
-        email=request.form.get("email", "")
-    )
+        email=request.form.get("email", ""),
+        password=request.form.get("password", "") if request.method == "POST" else ""
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 # ---------------- HELPERS ----------------
 def imap_connect():
