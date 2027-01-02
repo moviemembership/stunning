@@ -1026,7 +1026,11 @@ def test_page():
             try:
                 with requests.post(
                     base + "/api/mailbox/messages",
-                    params={"num": "20", "htmlOut": "0"},
+                    params={
+                        "email": alias_email,
+                        "num": "20",
+                        "htmlOut": "0",
+                    },
                     headers={"Authorization": "Bearer " + token},
                     json={
                         "email": alias_email,
