@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urljoin
-from mailbox_api import retrieve as retrieve_mailbox_api, _entry as mailbox_api_entry
+from mailbox_api import retrieve as retrieve_mailbox_api
 socket.setdefaulttimeout(12)  # global timeout for IMAP socket
 
 EMAIL_PEEK_TOKEN = os.environ.get("EMAIL_PEEK_TOKEN")
