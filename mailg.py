@@ -1,4 +1,4 @@
-"""Mailbox code retrieval through the Amazing API."""
+"""Mailbox retrieval through Amazing API."""
 
 import os
 import re
@@ -11,6 +11,18 @@ import requests
 from bs4 import BeautifulSoup
 
 
+def _config():
+    base = os.getenv("AMAZING_BASE_URL", "").strip().rstrip("/")
+    token = os.getenv("AMAZING_API_KEY", "").strip()
+
+    if not token or not re.fullmatch(
+        r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base
+    ):
+        raise ValueError("Amazing API configuration unavailable.")
+
+    return base, token
+
+
 def _date(message):
     raw = message.get("head", {}).get("mailDate", "")
 
@@ -20,47 +32,34 @@ def _date(message):
         value = parsedate_to_datetime(raw)
 
     if value.tzinfo is None:
-        offset = float(
-            os.getenv("MAILBOX_API_UTC_OFFSET_HOURS", "8")
-        )
-        value = value.replace(
-            tzinfo=timezone(timedelta(hours=offset))
-        )
+        offset = float(os.getenv("MAILBOX_API_UTC_OFFSET_HOURS", "8"))
+        value = value.replace(tzinfo=timezone(timedelta(hours=offset)))
 
     return value.astimezone(timezone.utc)
 
 
 def extract(payload, kind, now=None):
-    if kind not in ("signin", "verification"):
-        return None, "Invalid code type."
-
     if not isinstance(payload, dict) or payload.get("status") is not True:
         return None, "Mailbox provider could not retrieve messages."
 
     messages = payload.get("datas")
-
     if not isinstance(messages, list):
         return None, "Unexpected mailbox response."
 
     pattern = (
-        r"\bsign[\s-]?in\s+code\b"
+        r"\bsign[\s-]*in\s+code\b"
         if kind == "signin"
         else r"\bverification\s+code\b"
     )
 
     matched = [
-        message
-        for message in messages
-        if isinstance(message, dict)
-        and re.search(
-            pattern,
-            str(message.get("title", "")),
-            re.I,
-        )
+        m for m in messages
+        if isinstance(m, dict)
+        and re.search(pattern, str(m.get("title", "")), re.I)
     ]
 
     if not matched:
-        return None, "No matching email found. Request a new code."
+        return None, "No matching email found. Request a new code and try again."
 
     try:
         latest = max(matched, key=_date)
@@ -70,15 +69,12 @@ def extract(payload, kind, now=None):
             return None, "Code expired. Please send a new one."
 
         if age < -timedelta(minutes=1):
-            return None, "Check the mailbox timezone."
+            return None, "Email timestamp is in the future. Check the timezone."
 
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None, "Could not determine the newest email."
 
-    soup = BeautifulSoup(
-        str(latest.get("body", "")),
-        "html.parser",
-    )
+    soup = BeautifulSoup(str(latest.get("body", "")), "html.parser")
 
     for tag in soup(["script", "style"]):
         tag.decompose()
@@ -92,11 +88,10 @@ def extract(payload, kind, now=None):
     )
 
     labels = (
-        r"(?:enter\s+this\s+code\s+to\s+sign\s+in"
-        r"|your\s+sign[ -]?in\s+code|code)"
+        r"(?:enter\s+this\s+code\s+to\s+sign\s+in|"
+        r"your\s+sign[ -]?in\s+code|code)"
         if kind == "signin"
-        else
-        r"(?:your\s+verification\s+code|verification\s+code|code)"
+        else r"(?:your\s+verification\s+code|verification\s+code|code)"
     )
 
     matches = re.findall(
@@ -106,15 +101,13 @@ def extract(payload, kind, now=None):
     )
 
     candidates = {
-        re.sub(r"[^0-9]", "", value)
-        for value in matches
+        re.sub(r"[^0-9]", "", value) for value in matches
     }
 
     if not candidates:
-        for block in soup.find_all([
-            "p", "div", "td", "span",
-            "strong", "b", "h1", "h2",
-        ]):
+        for block in soup.find_all(
+            ["p", "div", "td", "span", "strong", "b", "h1", "h2"]
+        ):
             value = block.get_text(" ", strip=True)
 
             if re.fullmatch(r"[0-9\s\u200b]+", value):
@@ -124,34 +117,28 @@ def extract(payload, kind, now=None):
                     candidates.add(normalized)
 
     if len(candidates) != 1:
-        return None, "Could not identify a unique code."
+        return None, "Could not identify a unique code in the newest matching email."
 
     return candidates.pop(), None
 
 
-def retrieve(address, password, kind, fallback=None):
+def retrieve(address, password, kind, fallback):
+    if kind not in ("signin", "verification"):
+        return None, "Unsupported code type."
+
+    try:
+        base, token = _config()
+    except ValueError:
+        return None, "Configure AMAZING_BASE_URL and AMAZING_API_KEY."
+
     address = address.strip().lower()
 
-    base = os.getenv(
-        "AMAZING_BASE_URL", ""
-    ).strip().rstrip("/")
-
-    token = os.getenv("AMAZING_API_KEY", "").strip()
-
-    if not base or not token:
-        return None, "Amazing API is not configured."
-
-    if not re.fullmatch(
-        r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?",
-        base,
+    if (
+        len(address) > 254
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+", address)
+        or not 1 <= len(password) <= 128
     ):
-        return None, "Invalid Amazing API URL."
-
-    if not address or not password:
-        return None, "Email and password are required."
-
-    if kind not in ("signin", "verification"):
-        return None, "Invalid code type."
+        return None, "Invalid email or password."
 
     for attempt in range(2):
         result, retryable = _fetch_once(
@@ -169,29 +156,20 @@ def _fetch_once(base, token, address, password, kind):
         with requests.post(
             base + "/api/mailbox/messages",
             params={"num": "20"},
-            headers={
-                "Authorization": "Bearer " + token,
-            },
-            json={
-                "email": address,
-                "password": password,
-            },
+            headers={"Authorization": "Bearer " + token},
+            json={"email": address, "password": password},
             timeout=(5, 30),
             allow_redirects=False,
             stream=True,
         ) as response:
 
             if response.status_code == 401:
-                return (
-                    None,
-                    "Amazing API authentication failed.",
-                ), False
+                return (None, "Amazing rejected the API key."), False
 
             if response.status_code in (400, 403, 404):
                 return (
                     None,
-                    "Incorrect email or password, "
-                    "or mailbox unavailable.",
+                    "Check email, password and mailbox permissions.",
                 ), False
 
             if response.status_code != 200:
@@ -206,23 +184,17 @@ def _fetch_once(base, token, address, password, kind):
                 data.extend(chunk)
 
                 if len(data) > 4 * 1024 * 1024:
-                    return (
-                        None,
-                        "Mailbox response is too large.",
-                    ), False
+                    return (None, "Mailbox response is too large."), False
 
         payload = json.loads(data)
 
         if not isinstance(payload, dict):
-            return None, "Unexpected Amazing API response."
+            return (None, "Unexpected Amazing response."), False
 
         messages = payload.get("messages")
 
         if not isinstance(messages, list):
-            return (
-                None,
-                "Unexpected Amazing mailbox response.",
-            ), False
+            return (None, "Unexpected Amazing response."), False
 
         normalized = []
 
@@ -231,36 +203,25 @@ def _fetch_once(base, token, address, password, kind):
                 continue
 
             normalized.append({
-                "title": message.get(
-                    "subject",
-                    message.get("title", ""),
-                ),
+                "title": message.get("title") or message.get("subject", ""),
+                "body": message.get("body")
+                        or message.get("html")
+                        or message.get("text", ""),
                 "head": {
-                    "mailDate": message.get("date", ""),
+                    "mailDate": message.get("date", "")
                 },
-                "body": message.get("body", ""),
             })
 
         return extract(
-            {
-                "status": True,
-                "datas": normalized,
-            },
+            {"status": True, "datas": normalized},
             kind,
         ), False
 
     except requests.Timeout:
-        return (
-            None,
-            "Amazing API timed out.",
-        ), True
+        return (None, "Amazing request timed out."), True
 
-    except (
-        requests.RequestException,
-        ValueError,
-        TypeError,
-    ):
+    except (requests.RequestException, ValueError, TypeError):
         return (
             None,
-            "Amazing API request failed.",
+            "Amazing request failed. Please try again.",
         ), False
