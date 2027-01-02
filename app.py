@@ -958,35 +958,49 @@ def test_page():
             or not secrets.compare_digest((auth.password or "").encode(), key.encode())):
         return "Admin access required", 401, {"WWW-Authenticate": 'Basic realm="Mantapnet diagnostics"'}
     error = None
+    codes = []
     report = None
-    email = ""
-    if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
-        password = request.form.get("password", "")
-        if (len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+", email)
-                or not 1 <= len(password) <= 128):
-            error = "Enter a valid email and password."
-        else:
-            try:
-                base, token = mailg._config()
-                with requests.post(
-                    base + "/api/mailbox/messages",
-                    params={"num": "1"},
-                    headers={"Authorization": "Bearer " + token},
-                    json={"email": email, "password": password},
-                    timeout=(5, 30), allow_redirects=False, stream=True,
-                ) as response:
-                    status = response.status_code
-                    if status == 200:
-                        report = "Amazing endpoint returned HTTP 200. Message contents were not displayed."
-                    else:
-                        error = f"Amazing returned HTTP {status}."
-            except ValueError:
-                error = "Configure AMAZING_BASE_URL and AMAZING_API_KEY."
-            except requests.RequestException:
-                error = "Could not connect to Amazing."
-    return render_template("api_test.html", email=email, error=error, report=report)
+    requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
+    kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
+    if kind == "2":
+        configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
+    else:
+        try:
+            mailg._config()
+            configured = True
+        except ValueError:
+            configured = False
 
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        platform = "netflix"
+
+        if not configured:
+            error = "Service is not configured. Please contact support."
+        elif (requested_kind not in ("signin", "verification", "2")
+              or "@" not in email or not password):
+            error = "Enter an account and choose a supported lookup."
+        elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
+            error = "Invalid account input."
+        else:
+            inspect_only = kind == "2" and request.form.get("inspect_only") == "yes"
+            if inspect_only:
+                report = inspect_household_response(email, password)
+            elif kind == "2":
+                codes, error = lookup_household_with_expiry(email, password)
+            else:
+                code, error = mailg.retrieve(email, password, kind, None)
+                codes = [code] if code else []
+
+    return render_template(
+        "api_test.html", report=report,
+        configured=configured,
+        error=error,
+        codes=codes,
+        kind=kind,
+        email=request.form.get("email", "")
+    )
 
 # ---------------- HELPERS ----------------
 def imap_connect():
