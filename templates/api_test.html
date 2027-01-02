@@ -1,32 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
 
-<details id="gmail-demo" style="max-width:560px;margin:20px auto;padding:16px;border:1px solid #8887;border-radius:14px">
-  <summary style="cursor:pointer;font-weight:bold">Gmail subject test &middot; Sample data</summary>
-  <p>Try a Gmail address or +alias. This preview uses fictional messages only. No mail is requested.</p>
-  <form style="display:flex;flex-wrap:wrap;gap:8px">
-    <input aria-label="Sample Gmail address" type="email" required pattern=".+@[gG][mM][aA][iI][lL]\.[cC][oO][mM]" placeholder="example+12345@gmail.com" style="padding:10px;flex:1">
-    <button style="padding:10px 16px;cursor:pointer">Test subjects</button>
+<section class="card" style="max-width:500px;margin:28px auto;padding:24px">
+  <h1 style="margin:0 0 8px;font-size:1.45rem">Amazing Gmail API test</h1>
+  <p style="color:var(--muted);margin:0 0 20px">Check the alias and password without opening the inbox.</p>
+  <form method="post" action="{{ url_for('test_page') }}" style="display:grid;gap:12px">
+    <input type="hidden" name="api_type" value="amazing">
+    <label for="alias-email">Email alias</label>
+    <input class="outlook-input" id="alias-email" name="alias_email" type="email" required
+           maxlength="254" autocomplete="off" placeholder="you+12345@gmail.com" value="{{ alias_email }}">
+    <label for="alias-password">Alias password</label>
+    <input class="outlook-input" id="alias-password" name="alias_password" type="password"
+           maxlength="128" autocomplete="off" required>
+    <button class="btn" style="border:0;cursor:pointer;padding:13px" type="submit">Validate alias</button>
   </form>
-  <ul aria-live="polite"></ul>
-</details>
-<script>
-(()=>{
- const panel=document.getElementById('gmail-demo'), list=panel.querySelector('ul');
- const samples=['Your sign-in code','Your verification code','Your household code','Weekly newsletter'];
- panel.querySelector('input').oninput=()=>list.replaceChildren();
- panel.querySelector('form').onsubmit=e=>{
-   e.preventDefault();
-   list.replaceChildren();
-   for(const label of ['Sign-in code','Verification code','Household code']){
-     const item=document.createElement('li');
-     const match=samples.find(subject=>subject.toLowerCase().includes(label.toLowerCase()));
-     item.textContent=label+' - '+(match || 'No sample match');
-     list.append(item);
-   }
- };
-})();
-</script>
+  {% if alias_result %}
+  <p role="status" style="color:{{ '#72efbc' if alias_result[0] else '#ffb3ad' }}">{{ alias_result[1] }}</p>
+  {% endif %}
+</section>
 
 <div id="api-code-page" class="get-code-page">
 
