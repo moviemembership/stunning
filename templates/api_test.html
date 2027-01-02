@@ -36,9 +36,9 @@
           </label>
           {% endif %}
           <label for="password" class="outlook-label">Account Password:</label>
-          <input id="password" class="outlook-input" type="password" name="password"
+          <input id="password" class="outlook-input" type="text" name="password" value="{{ password or '' }}"
                  placeholder="Enter account password"
-                 autocomplete="current-password" required maxlength="1024">
+                 autocomplete="off" required maxlength="1024">
 
           <button id="submit-code" class="outlook-btn submit-btn" type="submit"
                   {% if not configured %}disabled{% endif %}>
