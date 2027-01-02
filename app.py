@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urljoin
-from mailbox_api import retrieve as retrieve_mailbox_api
+from mailbox_api import retrieve as retrieve_mailbox_api, _entry as mailbox_api_entry
 socket.setdefaulttimeout(12)  # global timeout for IMAP socket
 
 EMAIL_PEEK_TOKEN = os.environ.get("EMAIL_PEEK_TOKEN")
@@ -947,141 +947,50 @@ def inspect_household_response(email, password):
     except (requests.RequestException, ProviderHTTPError, ValueError, TypeError, AttributeError):
         return "Unable to read the API response. Link status unknown."
 
-def validate_amazing_alias(address, password):
-    base = os.getenv("AMAZING_BASE_URL", "").strip().rstrip("/")
-    token = os.getenv("AMAZING_API_KEY", "").strip()
-    if not token or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base):
-        return False, "Configure AMAZING_BASE_URL and AMAZING_API_KEY on Mantapnet."
-    if (len(address) > 254 or not re.fullmatch(r"[^@\s]+[+][^@\s]+@[^@\s]+", address)
-            or not 1 <= len(password) <= 128):
-        return False, "Enter a registered email alias and its password."
-    try:
-        response = requests.post(
-            base + "/api/mailbox/validate",
-            headers={"Authorization": "Bearer " + token},
-            json={"email": address, "password": password},
-            timeout=(4, 10), allow_redirects=False,
-        )
-        if response.status_code == 401:
-            return False, "Amazing rejected the API key."
-        if response.status_code == 404 and not response.headers.get("Content-Type", "").startswith("application/json"):
-            return False, "Check the Amazing URL and deploy the validation endpoint."
-        if response.status_code in (400, 403, 404):
-            return False, "Check the alias, password and API key permissions."
-        if response.status_code == 200 and response.json() == {"valid": True}:
-            return True, "Amazing confirmed the alias and password."
-    except (requests.RequestException, ValueError):
-        return False, "Could not verify the alias. Check the Amazing service and try again."
-    return False, "Unexpected response from Amazing."
-
-
 @app.route("/api-test", methods=["GET", "POST"], strict_slashes=False)
 def test_page():
     key = os.getenv("API_TEST_ACCESS_KEY", "")
-
     if not key.strip():
         return "Not found", 404
-
     auth = request.authorization
-
-    if (
-        not auth
-        or auth.type != "basic"
-        or auth.username != "admin"
-        or not secrets.compare_digest(
-            (auth.password or "").encode(), key.encode()
-        )
-    ):
-        return "Admin access required", 401, {
-            "WWW-Authenticate": 'Basic realm="Mantapnet diagnostics"'
-        }
-
-    alias_email = ""
-    alias_result = None
+    if (not auth or auth.type != "basic" or auth.username != "admin"
+            or not secrets.compare_digest((auth.password or "").encode(), key.encode())):
+        return "Admin access required", 401, {"WWW-Authenticate": 'Basic realm="Mantapnet diagnostics"'}
+    configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
+    error = None
+    codes = []
+    report = None
+    requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
+    kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
 
     if request.method == "POST":
-        alias_email = request.form.get(
-            "alias_email", ""
-        ).strip().lower()
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        platform = "netflix"
 
-        password = request.form.get("alias_password", "")
-        base = os.getenv("AMAZING_BASE_URL", "").strip().rstrip("/")
-        token = os.getenv("AMAZING_API_KEY", "").strip()
-
-        if not token or not re.fullmatch(
-            r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base
-        ):
-            alias_result = False, "Amazing API is not configured."
-
-        elif (
-            len(alias_email) > 254
-            or not re.fullmatch(
-                r"[^@\s]+[+][^@\s]+@[^@\s]+", alias_email
-            )
-            or not 1 <= len(password) <= 128
-        ):
-            alias_result = False, "Enter a registered alias and password."
-
+        if not configured:
+            error = "Service is not configured. Please contact support."
+        elif (requested_kind not in ("signin", "verification", "2")
+              or "@" not in email or not password):
+            error = "Enter an account and choose a supported lookup."
+        elif len(email) > 254 or len(password) > 1024 or any(c in email + password for c in "\r\n"):
+            error = "Invalid account input."
         else:
-            try:
-                with requests.post(
-                    base + "/api/mailbox/messages",
-                    params={
-                        "email": alias_email,
-                        "num": "20",
-                        "htmlOut": "0",
-                    },
-                    headers={"Authorization": "Bearer " + token},
-                    json={
-                        "email": alias_email,
-                        "password": password,
-                    },
-                    timeout=(5, 45),
-                    allow_redirects=False,
-                ) as response:
-
-                    if response.status_code == 401:
-                        alias_result = False, "Invalid Amazing API key."
-
-                    elif response.status_code == 403:
-                        alias_result = False, "Alias or password rejected."
-
-                    elif response.status_code == 404:
-                        alias_result = False, "Mailbox not connected or endpoint missing."
-
-                    elif response.status_code != 200:
-                        alias_result = False, (
-                            f"Amazing returned HTTP {response.status_code}."
-                        )
-
-                    else:
-                        data = response.json()
-                        messages = data.get("messages")
-
-                        if isinstance(messages, list):
-                            alias_result = True, (
-                                f"Amazing connected. "
-                                f"Retrieved {len(messages)} messages."
-                            )
-                        else:
-                            alias_result = False, "Unexpected Amazing response."
-
-            except (requests.RequestException, ValueError, AttributeError):
-                alias_result = False, "Could not connect to Amazing."
+            inspect_only = kind == "2" and request.form.get("inspect_only") == "yes"
+            if inspect_only:
+                report = inspect_household_response(email, password)
+            elif kind == "2":
+                codes, error = lookup_household_with_expiry(email, password)
+            else:
+                codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
     return render_template(
-        "api_test.html",
-        alias_email=alias_email,
-        alias_result=alias_result,
-        configured=bool(
-            os.getenv("AMAZING_BASE_URL")
-            and os.getenv("AMAZING_API_KEY")
-        ),
-        report=None,
-        error=None,
-        codes=[],
-        kind="signin",
-        email="",
+        "api_test.html", report=report,
+        configured=configured,
+        error=error,
+        codes=codes,
+        kind=kind,
+        email=request.form.get("email", "")
     )
 
 # ---------------- HELPERS ----------------
