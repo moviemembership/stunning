@@ -1,24 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
 
-<section class="card" style="max-width:500px;margin:28px auto;padding:24px">
-  <h1 style="margin:0 0 8px;font-size:1.45rem">Amazing Gmail API test</h1>
-  <p style="color:var(--muted);margin:0 0 20px">Check the alias and password without opening the inbox.</p>
-  <form method="post" action="{{ url_for('test_page') }}" style="display:grid;gap:12px">
-    <input type="hidden" name="api_type" value="amazing">
-    <label for="alias-email">Email alias</label>
-    <input class="outlook-input" id="alias-email" name="alias_email" type="email" required
-           maxlength="254" autocomplete="off" placeholder="you+12345@gmail.com" value="{{ alias_email }}">
-    <label for="alias-password">Alias password</label>
-    <input class="outlook-input" id="alias-password" name="alias_password" type="password"
-           maxlength="128" autocomplete="off" required>
-    <button class="btn" style="border:0;cursor:pointer;padding:13px" type="submit">Validate alias</button>
-  </form>
-  {% if alias_result %}
-  <p role="status" style="color:{{ '#72efbc' if alias_result[0] else '#ffb3ad' }}">{{ alias_result[1] }}</p>
-  {% endif %}
-</section>
-
 <div id="api-code-page" class="get-code-page">
 
   <div class="code-picker-wrap">
