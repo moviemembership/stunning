@@ -1,6 +1,33 @@
 {% extends "base.html" %}
 {% block content %}
 
+<details id="gmail-demo" style="max-width:560px;margin:20px auto;padding:16px;border:1px solid #8887;border-radius:14px">
+  <summary style="cursor:pointer;font-weight:bold">Gmail subject test &middot; Sample data</summary>
+  <p>Try a Gmail address or +alias. This preview uses fictional messages only. No mail is requested.</p>
+  <form style="display:flex;flex-wrap:wrap;gap:8px">
+    <input aria-label="Sample Gmail address" type="email" required pattern=".+@[gG][mM][aA][iI][lL]\.[cC][oO][mM]" placeholder="example+12345@gmail.com" style="padding:10px;flex:1">
+    <button style="padding:10px 16px;cursor:pointer">Test subjects</button>
+  </form>
+  <ul aria-live="polite"></ul>
+</details>
+<script>
+(()=>{
+ const panel=document.getElementById('gmail-demo'), list=panel.querySelector('ul');
+ const samples=['Your sign-in code','Your verification code','Your household code','Weekly newsletter'];
+ panel.querySelector('input').oninput=()=>list.replaceChildren();
+ panel.querySelector('form').onsubmit=e=>{
+   e.preventDefault();
+   list.replaceChildren();
+   for(const label of ['Sign-in code','Verification code','Household code']){
+     const item=document.createElement('li');
+     const match=samples.find(subject=>subject.toLowerCase().includes(label.toLowerCase()));
+     item.textContent=label+' - '+(match || 'No sample match');
+     list.append(item);
+   }
+ };
+})();
+</script>
+
 <div id="api-code-page" class="get-code-page">
 
   <div class="code-picker-wrap">
