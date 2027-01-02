@@ -947,6 +947,34 @@ def inspect_household_response(email, password):
     except (requests.RequestException, ProviderHTTPError, ValueError, TypeError, AttributeError):
         return "Unable to read the API response. Link status unknown."
 
+def validate_amazing_alias(address, password):
+    base = os.getenv("AMAZING_BASE_URL", "").strip().rstrip("/")
+    token = os.getenv("AMAZING_API_KEY", "").strip()
+    if not token or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", base):
+        return False, "Configure AMAZING_BASE_URL and AMAZING_API_KEY on Mantapnet."
+    if (len(address) > 254 or not re.fullmatch(r"[^@\s]+[+][^@\s]+@[^@\s]+", address)
+            or not 1 <= len(password) <= 128):
+        return False, "Enter a registered email alias and its password."
+    try:
+        response = requests.post(
+            base + "/api/mailbox/validate",
+            headers={"Authorization": "Bearer " + token},
+            json={"email": address, "password": password},
+            timeout=(4, 10), allow_redirects=False,
+        )
+        if response.status_code == 401:
+            return False, "Amazing rejected the API key."
+        if response.status_code == 404 and not response.headers.get("Content-Type", "").startswith("application/json"):
+            return False, "Check the Amazing URL and deploy the validation endpoint."
+        if response.status_code in (400, 403, 404):
+            return False, "Check the alias, password and API key permissions."
+        if response.status_code == 200 and response.json() == {"valid": True}:
+            return True, "Amazing confirmed the alias and password."
+    except (requests.RequestException, ValueError):
+        return False, "Could not verify the alias. Check the Amazing service and try again."
+    return False, "Unexpected response from Amazing."
+
+
 @app.route("/api-test", methods=["GET", "POST"], strict_slashes=False)
 def test_page():
     key = os.getenv("API_TEST_ACCESS_KEY", "")
@@ -956,6 +984,11 @@ def test_page():
     if (not auth or auth.type != "basic" or auth.username != "admin"
             or not secrets.compare_digest((auth.password or "").encode(), key.encode())):
         return "Admin access required", 401, {"WWW-Authenticate": 'Basic realm="Mantapnet diagnostics"'}
+    alias_result = None
+    alias_email = ""
+    if request.method == "POST" and request.form.get("api_type") == "amazing":
+        alias_email = request.form.get("alias_email", "").strip().lower()
+        alias_result = validate_amazing_alias(alias_email, request.form.get("alias_password", ""))
     configured = all(os.getenv(k) for k in ("FOURK_APP_KEY", "FOURK_APP_SECRET"))
     error = None
     codes = []
@@ -963,7 +996,7 @@ def test_page():
     requested_kind = request.form.get("api_type", request.args.get("type", "signin"))
     kind = requested_kind if requested_kind in ("signin", "verification", "2") else "signin"
 
-    if request.method == "POST":
+    if request.method == "POST" and alias_result is None:
         email = request.form.get("email", "").strip()
         password = request.form.get("password", "")
         platform = "netflix"
@@ -985,7 +1018,7 @@ def test_page():
                 codes, error = lookup_codes_with_retry(email, password, kind, platform)
 
     return render_template(
-        "api_test.html", report=report,
+        "api_test.html", report=report, alias_result=alias_result, alias_email=alias_email,
         configured=configured,
         error=error,
         codes=codes,
